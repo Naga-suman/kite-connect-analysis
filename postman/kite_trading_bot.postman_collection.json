@@ -1,0 +1,755 @@
+{
+  "info": {
+    "name": "Kite Trading Bot",
+    "_postman_id": "b7e3c1a0-0000-4000-a000-kite000trade1",
+    "description": "Complete Postman collection for the kite_trading_bot FastAPI service, covering the full Zerodha Kite Connect v3 API surface plus the technical-analysis engine.\n\nSetup:\n1. Set the `baseUrl` collection variable (default http://localhost:8000).\n2. Call Auth > Get Login URL, open it, log in, and grab the request_token from the redirect.\n3. Call Auth > Create Session with that token to establish a trading session.\n4. Fill in `instrument_token`, `order_id`, etc. variables as needed.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8000", "type": "string" },
+    { "key": "apiPrefix", "value": "/api/v1", "type": "string" },
+    { "key": "request_token", "value": "", "type": "string" },
+    { "key": "instrument_token", "value": "408065", "type": "string" },
+    { "key": "symbol", "value": "INFY", "type": "string" },
+    { "key": "from_date", "value": "2024-01-01", "type": "string" },
+    { "key": "to_date", "value": "2024-06-30", "type": "string" },
+    { "key": "order_id", "value": "", "type": "string" },
+    { "key": "variety", "value": "regular", "type": "string" },
+    { "key": "trigger_id", "value": "", "type": "string" },
+    { "key": "alert_uuid", "value": "", "type": "string" },
+    { "key": "sip_id", "value": "", "type": "string" },
+    { "key": "mf_order_id", "value": "", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/health", "host": ["{{baseUrl}}"], "path": ["health"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Get Login URL",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/auth/login-url",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "auth", "login-url"]
+            }
+          }
+        },
+        {
+          "name": "Create Session",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_token\": \"{{request_token}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/auth/session",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "auth", "session"]
+            }
+          }
+        },
+        {
+          "name": "Logout (Delete Session)",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/auth/session",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "auth", "session"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "User",
+      "item": [
+        {
+          "name": "Get Profile",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/user/profile",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "user", "profile"]
+            }
+          }
+        },
+        {
+          "name": "Get Margins",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/user/margins?segment=equity",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "user", "margins"],
+              "query": [{ "key": "segment", "value": "equity", "description": "equity | commodity (optional)" }]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Analysis",
+      "item": [
+        {
+          "name": "Scan Instrument (by token)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "description": "Scan by instrument_token using a lookback window (days back from now).",
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/analysis/scan/{{instrument_token}}?interval=day&lookback_days=180",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "analysis", "scan", "{{instrument_token}}"],
+              "query": [
+                { "key": "interval", "value": "day", "description": "minute|3minute|5minute|10minute|15minute|30minute|60minute|day" },
+                { "key": "lookback_days", "value": "180" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Scan By Symbol (date range)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "description": "Give a stock symbol, candle interval and a from/to date range. The service resolves the symbol to an instrument_token, fetches historicals from Kite, computes indicators + all pattern analyzers, and returns the consolidated result. Symbol may be 'INFY' or 'NSE:INFY'.",
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/analysis/scan-by-symbol?symbol={{symbol}}&interval=day&from_date={{from_date}}&to_date={{to_date}}&exchange=NSE&include_candles=false",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "analysis", "scan-by-symbol"],
+              "query": [
+                { "key": "symbol", "value": "{{symbol}}", "description": "e.g. INFY or NSE:INFY" },
+                { "key": "interval", "value": "day", "description": "minute|3minute|5minute|10minute|15minute|30minute|60minute|day" },
+                { "key": "from_date", "value": "{{from_date}}", "description": "YYYY-MM-DD" },
+                { "key": "to_date", "value": "{{to_date}}", "description": "YYYY-MM-DD" },
+                { "key": "exchange", "value": "NSE", "description": "Ignored if exchange is embedded in symbol" },
+                { "key": "include_candles", "value": "false", "description": "Set true to echo raw OHLCV candles" }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Market Data",
+      "item": [
+        {
+          "name": "Get Instruments",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/market/instruments?exchange=NSE",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "market", "instruments"],
+              "query": [{ "key": "exchange", "value": "NSE", "description": "Optional exchange filter" }]
+            }
+          }
+        },
+        {
+          "name": "Get Full Quotes",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/market/quote?i=NSE:INFY&i=NSE:TCS",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "market", "quote"],
+              "query": [
+                { "key": "i", "value": "NSE:INFY" },
+                { "key": "i", "value": "NSE:TCS" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get OHLC Quotes",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/market/ohlc?i=NSE:INFY",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "market", "ohlc"],
+              "query": [{ "key": "i", "value": "NSE:INFY" }]
+            }
+          }
+        },
+        {
+          "name": "Get LTP Quotes",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/market/ltp?i=NSE:INFY",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "market", "ltp"],
+              "query": [{ "key": "i", "value": "NSE:INFY" }]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Orders",
+      "item": [
+        {
+          "name": "Place Order",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"exchange\": \"NSE\",\n  \"tradingsymbol\": \"INFY\",\n  \"transaction_type\": \"BUY\",\n  \"quantity\": 1,\n  \"product\": \"MIS\",\n  \"order_type\": \"MARKET\",\n  \"variety\": \"regular\",\n  \"tag\": \"bot\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/orders/place",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "orders", "place"]
+            }
+          }
+        },
+        {
+          "name": "Get Order Book",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/orders",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "orders"]
+            }
+          }
+        },
+        {
+          "name": "Get All Trades",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/orders/trades",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "orders", "trades"]
+            }
+          }
+        },
+        {
+          "name": "Get Order History",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/orders/{{order_id}}/history",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "orders", "{{order_id}}", "history"]
+            }
+          }
+        },
+        {
+          "name": "Get Trades For Order",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/orders/{{order_id}}/trades",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "orders", "{{order_id}}", "trades"]
+            }
+          }
+        },
+        {
+          "name": "Modify Order",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quantity\": 2,\n  \"price\": 1500.0,\n  \"order_type\": \"LIMIT\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/orders/{{variety}}/{{order_id}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "orders", "{{variety}}", "{{order_id}}"]
+            }
+          }
+        },
+        {
+          "name": "Cancel Order",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/orders/{{variety}}/{{order_id}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "orders", "{{variety}}", "{{order_id}}"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "GTT",
+      "item": [
+        {
+          "name": "Create GTT",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"trigger_type\": \"single\",\n  \"tradingsymbol\": \"INFY\",\n  \"exchange\": \"NSE\",\n  \"trigger_values\": [1400.0],\n  \"last_price\": 1500.0,\n  \"orders\": [\n    {\n      \"transaction_type\": \"BUY\",\n      \"quantity\": 1,\n      \"price\": 1400.0,\n      \"order_type\": \"LIMIT\",\n      \"product\": \"CNC\"\n    }\n  ]\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/gtt/triggers",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "gtt", "triggers"]
+            }
+          }
+        },
+        {
+          "name": "List GTTs",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/gtt/triggers",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "gtt", "triggers"]
+            }
+          }
+        },
+        {
+          "name": "Get GTT",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/gtt/triggers/{{trigger_id}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "gtt", "triggers", "{{trigger_id}}"]
+            }
+          }
+        },
+        {
+          "name": "Modify GTT",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"trigger_type\": \"single\",\n  \"tradingsymbol\": \"INFY\",\n  \"exchange\": \"NSE\",\n  \"trigger_values\": [1420.0],\n  \"last_price\": 1500.0,\n  \"orders\": [\n    {\n      \"transaction_type\": \"BUY\",\n      \"quantity\": 2,\n      \"price\": 1420.0,\n      \"order_type\": \"LIMIT\",\n      \"product\": \"CNC\"\n    }\n  ]\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/gtt/triggers/{{trigger_id}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "gtt", "triggers", "{{trigger_id}}"]
+            }
+          }
+        },
+        {
+          "name": "Delete GTT",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/gtt/triggers/{{trigger_id}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "gtt", "triggers", "{{trigger_id}}"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Alerts",
+      "item": [
+        {
+          "name": "Create Alert",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"INFY above 1600\",\n  \"type\": \"simple\",\n  \"lhs_exchange\": \"NSE\",\n  \"lhs_tradingsymbol\": \"INFY\",\n  \"lhs_attribute\": \"LastTradedPrice\",\n  \"operator\": \">=\",\n  \"rhs_type\": \"constant\",\n  \"rhs_constant\": 1600.0\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/alerts",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "alerts"]
+            }
+          }
+        },
+        {
+          "name": "List Alerts",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/alerts",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "alerts"]
+            }
+          }
+        },
+        {
+          "name": "Get Alert",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/alerts/{{alert_uuid}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "alerts", "{{alert_uuid}}"]
+            }
+          }
+        },
+        {
+          "name": "Modify Alert",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"INFY above 1650\",\n  \"type\": \"simple\",\n  \"lhs_exchange\": \"NSE\",\n  \"lhs_tradingsymbol\": \"INFY\",\n  \"lhs_attribute\": \"LastTradedPrice\",\n  \"operator\": \">=\",\n  \"rhs_type\": \"constant\",\n  \"rhs_constant\": 1650.0\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/alerts/{{alert_uuid}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "alerts", "{{alert_uuid}}"]
+            }
+          }
+        },
+        {
+          "name": "Delete Alert",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/alerts/{{alert_uuid}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "alerts", "{{alert_uuid}}"]
+            }
+          }
+        },
+        {
+          "name": "Get Alert History",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/alerts/{{alert_uuid}}/history",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "alerts", "{{alert_uuid}}", "history"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Portfolio",
+      "item": [
+        {
+          "name": "Get Positions",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/portfolio/positions",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "portfolio", "positions"]
+            }
+          }
+        },
+        {
+          "name": "Get Holdings",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/portfolio/holdings",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "portfolio", "holdings"]
+            }
+          }
+        },
+        {
+          "name": "Convert Position Product",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"exchange\": \"NSE\",\n  \"tradingsymbol\": \"INFY\",\n  \"transaction_type\": \"BUY\",\n  \"position_type\": \"day\",\n  \"quantity\": 1,\n  \"old_product\": \"MIS\",\n  \"new_product\": \"CNC\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/portfolio/positions",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "portfolio", "positions"]
+            }
+          }
+        },
+        {
+          "name": "Get Auctions",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/portfolio/holdings/auctions",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "portfolio", "holdings", "auctions"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Mutual Funds",
+      "item": [
+        {
+          "name": "List MF Orders",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/mf/orders",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "mf", "orders"]
+            }
+          }
+        },
+        {
+          "name": "Get MF Order",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/mf/orders/{{mf_order_id}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "mf", "orders", "{{mf_order_id}}"]
+            }
+          }
+        },
+        {
+          "name": "Place MF Order",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tradingsymbol\": \"INF090I01239\",\n  \"transaction_type\": \"BUY\",\n  \"amount\": 5000\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/mf/orders",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "mf", "orders"]
+            }
+          }
+        },
+        {
+          "name": "Cancel MF Order",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/mf/orders/{{mf_order_id}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "mf", "orders", "{{mf_order_id}}"]
+            }
+          }
+        },
+        {
+          "name": "List SIPs",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/mf/sips",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "mf", "sips"]
+            }
+          }
+        },
+        {
+          "name": "Get SIP",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/mf/sips/{{sip_id}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "mf", "sips", "{{sip_id}}"]
+            }
+          }
+        },
+        {
+          "name": "Create SIP",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tradingsymbol\": \"INF090I01239\",\n  \"amount\": 1000,\n  \"instalments\": -1,\n  \"frequency\": \"monthly\",\n  \"instalment_day\": 5\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/mf/sips",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "mf", "sips"]
+            }
+          }
+        },
+        {
+          "name": "Modify SIP",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 2000,\n  \"status\": \"active\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/mf/sips/{{sip_id}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "mf", "sips", "{{sip_id}}"]
+            }
+          }
+        },
+        {
+          "name": "Cancel SIP",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/mf/sips/{{sip_id}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "mf", "sips", "{{sip_id}}"]
+            }
+          }
+        },
+        {
+          "name": "Get MF Holdings",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/mf/holdings",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "mf", "holdings"]
+            }
+          }
+        },
+        {
+          "name": "Get MF Instruments",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/mf/instruments",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "mf", "instruments"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Margins & Charges",
+      "item": [
+        {
+          "name": "Order Margins",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "[\n  {\n    \"exchange\": \"NSE\",\n    \"tradingsymbol\": \"INFY\",\n    \"transaction_type\": \"BUY\",\n    \"variety\": \"regular\",\n    \"product\": \"MIS\",\n    \"order_type\": \"MARKET\",\n    \"quantity\": 1,\n    \"price\": 0,\n    \"trigger_price\": 0\n  }\n]"
+            },
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/margins/orders",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "margins", "orders"]
+            }
+          }
+        },
+        {
+          "name": "Basket Margins",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "[\n  {\n    \"exchange\": \"NFO\",\n    \"tradingsymbol\": \"NIFTY23DECFUT\",\n    \"transaction_type\": \"BUY\",\n    \"variety\": \"regular\",\n    \"product\": \"NRML\",\n    \"order_type\": \"MARKET\",\n    \"quantity\": 50,\n    \"price\": 0,\n    \"trigger_price\": 0\n  }\n]"
+            },
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/margins/basket?consider_positions=true",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "margins", "basket"],
+              "query": [{ "key": "consider_positions", "value": "true" }]
+            }
+          }
+        },
+        {
+          "name": "Order Charges",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "[\n  {\n    \"exchange\": \"NSE\",\n    \"tradingsymbol\": \"INFY\",\n    \"transaction_type\": \"BUY\",\n    \"variety\": \"regular\",\n    \"product\": \"CNC\",\n    \"order_type\": \"MARKET\",\n    \"quantity\": 1,\n    \"price\": 1500,\n    \"trigger_price\": 0\n  }\n]"
+            },
+            "url": {
+              "raw": "{{baseUrl}}{{apiPrefix}}/margins/charges",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "margins", "charges"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Streaming",
+      "item": [
+        {
+          "name": "Live Ticks (WebSocket)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "description": "WebSocket endpoint. In Postman, create a new WebSocket request and connect to this URL. Requires KITE_ACCESS_TOKEN set in the server .env.",
+            "url": {
+              "raw": "ws://localhost:8000{{apiPrefix}}/ws/ticks?tokens=738561,408065&mode=full",
+              "protocol": "ws",
+              "host": ["localhost"],
+              "port": "8000",
+              "path": ["api", "v1", "ws", "ticks"],
+              "query": [
+                { "key": "tokens", "value": "738561,408065" },
+                { "key": "mode", "value": "full", "description": "ltp | quote | full" }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+"""Application factory and FastAPI entrypoint for ``kite_trading_bot``.
+
+Run locally with::
+
+    uvicorn app.main:app --reload
+"""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from typing import AsyncIterator
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from app.api.v1.router import api_router
+from app.core.config import Settings, get_settings
+from app.core.exceptions import TradingBotError
+from app.core.logging import configure_logging, get_logger
+
+logger = get_logger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Manage application startup and shutdown."""
+    settings: Settings = app.state.settings
+    logger.info("Starting %s (env=%s)", settings.app_name, settings.app_env)
+    try:
+        yield
+    finally:
+        logger.info("Shutting down %s", settings.app_name)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Build and configure the FastAPI application.
+
+    Args:
+        settings: Optional settings override (useful for testing).
+
+    Returns:
+        A configured :class:`fastapi.FastAPI` instance.
+    """
+    settings = settings or get_settings()
+    configure_logging(settings.log_level)
+
+    app = FastAPI(
+        title=settings.app_name,
+        version="0.1.0",
+        description="Async trading bot integrating Zerodha Kite Connect v3.",
+        debug=settings.debug,
+        lifespan=lifespan,
+    )
+    app.state.settings = settings
+
+    app.include_router(api_router, prefix=settings.api_v1_prefix)
+
+    @app.exception_handler(TradingBotError)
+    async def _handle_domain_error(_request: Request, exc: TradingBotError) -> JSONResponse:
+        """Translate domain errors into structured JSON responses."""
+        logger.warning("%s: %s", exc.__class__.__name__, exc.message)
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": exc.__class__.__name__, "detail": exc.message},
+        )
+
+    @app.get("/health", tags=["health"], summary="Liveness probe")
+    async def health() -> dict[str, str]:
+        """Return a simple liveness payload."""
+        return {"status": "ok", "app": settings.app_name}
+
+    return app
+
+
+app = create_app()
