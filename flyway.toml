@@ -17,8 +17,16 @@ locations = ["filesystem:db/migration"]
 # Refuse to run if a migration file that was already applied has been edited.
 validateOnMigrate = true
 validateMigrationNaming = true
-# Never let `flyway clean` wipe a database by accident.
+# Never let `flyway clean` wipe a database by accident. This matters doubly
+# here: the `public` schema is shared with the news-signals project's tables.
 cleanDisabled = true
+# `public` already holds other tables (news-signals, managed by Alembic), so
+# Flyway would refuse to start on it. Baseline at version 0 instead: Flyway
+# records "0 << Flyway Baseline >>" and then applies V1, V2, ... as usual.
+# It never touches tables that its migrations don't name.
+baselineOnMigrate = true
+baselineVersion = "0"
+baselineDescription = "Existing shared public schema"
 # Fail instead of applying an out-of-order migration silently.
 outOfOrder = false
 table = "flyway_schema_history"

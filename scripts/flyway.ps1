@@ -89,7 +89,7 @@ try {
         $migrations = Join-Path $root 'db\migration'
         $config = Join-Path $root 'flyway.toml'
         & docker run --rm `
-            -e FLYWAY_URL -e FLYWAY_USER -e FLYWAY_PASSWORD `
+            -e FLYWAY_URL -e FLYWAY_USER -e FLYWAY_PASSWORD -e FLYWAY_BASELINE_VERSION `
             -v "${migrations}:/flyway/project/db/migration:ro" `
             -v "${config}:/flyway/project/flyway.toml:ro" `
             -w /flyway/project `

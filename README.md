@@ -521,7 +521,7 @@ files in `db/migration/`:
 | File | Purpose |
 |---|---|
 | `db/migration/V1__create_ledger_tables.sql` | The six tables below, indexes and column comments. |
-| `flyway.toml` | Flyway settings. The URL, user and password come from the `DB_*` variables, never from the file. `cleanDisabled = true`, so `flyway clean` cannot wipe the database. |
+| `flyway.toml` | Flyway settings. The URL, user and password come from the `DB_*` variables, never from the file. `cleanDisabled = true`, so `flyway clean` cannot wipe the database. `baselineOnMigrate` at version 0, because the `public` schema is shared with the news-signals project's tables: Flyway records a baseline and then applies `V1`, `V2`, ... without touching tables it doesn't own. |
 | `scripts/flyway.ps1` | Loads `.env`, hands the connection to Flyway as `FLYWAY_*` variables (the password never appears on the command line) and runs the Flyway CLI, or the `flyway/flyway` Docker image if the CLI is not installed. |
 
 ```powershell
@@ -532,6 +532,18 @@ files in `db/migration/`:
 
 In CI or a cloud deploy, set the `DB_*` variables as secrets and run
 `flyway migrate` from this folder before starting the app.
+
+> **Current state of the Supabase database:** `V1` was applied **by hand**
+> (Flyway was not installed yet), so Flyway has no history of it. Before the
+> first Flyway run against that database, record it as applied, once:
+>
+> ```powershell
+> $env:FLYWAY_BASELINE_VERSION = "1"; .\scripts\flyway.ps1 baseline; Remove-Item Env:FLYWAY_BASELINE_VERSION
+> .\scripts\flyway.ps1 info    # should show V1 as "Baseline" and nothing pending
+> ```
+>
+> Without this, `migrate` would try to create the tables again and fail.
+> A brand-new database needs none of this: `migrate` applies `V1` itself.
 
 **To change the schema:** add `V2__<what_changed>.sql` (never edit a file that
 was already applied), update `app/db/models.py` to match, and run the tests:
