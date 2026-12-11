@@ -28,6 +28,7 @@ later phases and will call this service.
 9. [Tests and linting](#9-tests-and-linting)
 10. [Troubleshooting](#10-troubleshooting)
 11. [Known limitations](#11-known-limitations)
+12. [Database: orders, charges and P&L](#12-database-orders-charges-and-pl)
 
 ---
 
@@ -109,10 +110,13 @@ Python **3.11+** is required (developed on **3.13**). Version ranges come from
 | [scipy](https://scipy.org) | `>=1.13,<2.0` | 1.18.1 | `find_peaks` for swing highs/lows in chart and harmonic patterns |
 | [python-dateutil](https://dateutil.readthedocs.io) | `>=2.9,<3.0` | 2.9.0 | Date handling (also needed by kiteconnect) |
 | [httpx](https://www.python-httpx.org) | `>=0.27,<0.29` | 0.28.1 | HTTP client used by FastAPI's `TestClient` |
-| [pytest-asyncio](https://pytest-asyncio.readthedocs.io) | `>=0.23,<0.25` | 0.24.0 | Async test support |
+| [SQLAlchemy](https://www.sqlalchemy.org) `[asyncio]` | `>=2.0.30,<2.1` | 2.0.59 | ORM and connection pool for PostgreSQL (`app/db/`) |
+| [asyncpg](https://magicstack.github.io/asyncpg) | `>=0.29,<1.0` | 0.32.0 | Async PostgreSQL driver |
+| [Flyway](https://documentation.red-gate.com/flyway) (not a Python library) | 10+ | — | Creates and changes the database tables (`db/migration/`) |
 
-Development tools (`pip install -e ".[dev]"`): **pytest** `>=8.0` (tested 8.4.2),
-**ruff** `>=0.5` (linter, tested 0.17.6).
+Development tools (`pip install -r requirements-dev.txt`): **pytest** `>=8.0`,
+**pytest-asyncio** `>=0.23,<0.25`, **aiosqlite** `>=0.20` (tests run on a
+throw-away SQLite file instead of PostgreSQL) and **ruff** `>=0.5`.
 
 > numpy must be `>=2.1`: older versions fail to build from source on recent macOS compilers.
 
@@ -156,6 +160,13 @@ Create your config file and fill it in (see [section 5](#5-configuration-env)):
 
 ```bash
 cp .env.example .env
+```
+
+Fill in the `DB_*` values for your cloud PostgreSQL and create the tables with
+Flyway (see [section 12](#12-database-orders-charges-and-pl)):
+
+```powershell
+.\scripts\flyway.ps1 migrate
 ```
 
 Generate a value for `API_AUTH_TOKEN` and paste it into `.env`:
@@ -203,6 +214,19 @@ All settings are read by `app/core/config.py`. Names are case-insensitive.
 | `ORDER_RATE_LIMIT` | No | `10` | Max order place/modify/cancel calls per second. |
 | `QUOTE_RATE_LIMIT` | No | `1` | Max quote/OHLC/LTP calls per second. |
 | `GENERAL_RATE_LIMIT` | No | `10` | Max calls per second for everything else. |
+| `DB_HOST` | **Yes** | — | PostgreSQL host from your cloud provider. |
+| `DB_PORT` | No | `5432` | PostgreSQL port (often `6543` for a Supabase pooler). |
+| `DB_NAME` | No | `kite_trading_bot` | Database name. |
+| `DB_USER` | **Yes** | — | Database user. |
+| `DB_PASSWORD` | **Yes** | — | Database password. Lives only in `.env`. |
+| `DB_SSL_MODE` | No | `require` | `disable`, `prefer`, `require`, `verify-ca` or `verify-full`. Keep TLS on for a cloud database. |
+| `DB_SSL_ROOT_CERT` | No | — | Path to the provider's CA certificate, for `verify-ca` / `verify-full`. |
+| `DATABASE_URL` | No | — | The provider's full connection string instead of the parts above (app only; Flyway reads the `DB_*` parts). `postgres://` and `?sslmode=` are handled. |
+| `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` | No | `5` / `5` | Connection pool. Keep the sum under your plan's connection limit. |
+| `DB_POOL_RECYCLE_SECONDS` | No | `1800` | Reconnect older connections; cloud proxies drop idle ones. |
+| `DB_CONNECT_TIMEOUT_SECONDS` | No | `10` | Give up connecting after this long. |
+| `DB_USE_PGBOUNCER` | No | `false` | `true` behind a transaction pooler (PgBouncer, Supabase pooler, Neon `-pooler` host). |
+| `DB_ECHO` | No | `false` | Log every SQL statement. |
 
 Never commit `.env`. It is git-ignored.
 
@@ -278,6 +302,11 @@ curl -X POST -H "X-API-Key: $API_AUTH_TOKEN" -H "Content-Type: application/json"
 
 > ⚠️ This places a **real order** on your Zerodha account.
 
+Every order is saved to the database **before** it is sent. If the database
+cannot be reached, the order is not sent (503). See
+[section 12](#12-database-orders-charges-and-pl) for how status, charges and
+P&L are kept up to date.
+
 ### Portfolio — `portfolio.py`
 
 | Method | Path | Description |
@@ -340,10 +369,17 @@ tradingBot/
 │   │   ├── deps.py
 │   │   └── v1/  router.py  auth.py  user.py  market.py  orders.py  portfolio.py
 │   │            gtt.py  alerts.py  mf.py  margins.py  analysis.py  ws.py
+│   │            ledger.py  instruments.py  postback.py
 │   ├── core/    config.py  exceptions.py  logging.py  rate_limiter.py  schemas.py
 │   ├── services/ kite_service.py  analysis_service.py  ticker_service.py
+│   │             ledger_service.py  instrument_service.py  pnl.py
+│   ├── db/       base.py  models.py  session.py
 │   └── analysis/ base.py  indicators.py  candlestick.py  chart.py  harmonic.py
-├── tests/       test_api.py  test_analysis.py
+├── db/migration/ Flyway SQL migrations (V1__create_ledger_tables.sql, ...)
+├── flyway.toml   Flyway settings (connection from DB_* variables)
+├── scripts/flyway.ps1  runs Flyway with the values in .env
+├── tests/       test_api.py  test_analysis.py  test_ledger.py  test_pnl.py
+│                test_migrations.py  conftest.py
 ├── postman/     Postman collection + environment
 ├── requirements.txt / pyproject.toml   dependencies
 ├── .env.example  template for .env
@@ -361,7 +397,7 @@ tradingBot/
 | File | What it contains |
 |---|---|
 | `config.py` | `Settings` class: every setting from section 5, loaded from environment / `.env`. `get_settings()` returns one cached instance. |
-| `exceptions.py` | Error classes, all subclasses of `TradingBotError` with an HTTP status: `ConfigurationError` (500), `AuthenticationError` (401), `KiteServiceError` (502), `RateLimitExceededError` (429), `AnalysisError` / `InsufficientDataError` (422). Raise these instead of generic exceptions. |
+| `exceptions.py` | Error classes, all subclasses of `TradingBotError` with an HTTP status: `ConfigurationError` (500), `AuthenticationError` (401), `KiteServiceError` (502), `RateLimitExceededError` (429), `DatabaseError` (503), `NotFoundError` (404), `AnalysisError` / `InsufficientDataError` (422). Raise these instead of generic exceptions. |
 | `logging.py` | `configure_logging()` sets one log format for the app; `get_logger(name)` gives a module its logger. |
 | `rate_limiter.py` | `AsyncRateLimiter`: a sliding-window limiter. `await limiter.acquire()` waits until another call is allowed, so we never exceed Kite's per-second quotas. |
 | `schemas.py` | All Pydantic models: `Candle`, `Interval`, login/session models, order enums (`TransactionType`, `ProductType`, `OrderKind`, `OrderVariety`, `Validity`), `PlaceOrderRequest` / `ModifyOrderRequest`, `Position`, `Holding`, `PatternSignal`, `ScanResponse`, GTT, alert, mutual fund and margin models. |
@@ -383,6 +419,9 @@ tradingBot/
 | `v1/margins.py` | Order, basket and charges calculators. |
 | `v1/analysis.py` | `scan` (by instrument token) and `scan-by-symbol`: fetch candles from Kite, run `AnalysisService`. |
 | `v1/ws.py` | `WS /ws/ticks`: checks `api_key`, opens a `TickerSession` with the current access token and forwards ticks as JSON. |
+| `v1/ledger.py` | Stored orders, order detail, `POST /ledger/sync` and the P&L report. |
+| `v1/instruments.py` | Refresh and search our own instrument master. |
+| `v1/postback.py` | `POST /postback`: Kite's order-update webhook, checked by checksum instead of the API key. |
 
 ### `app/services/` — business logic
 
@@ -391,6 +430,17 @@ tradingBot/
 | `kite_service.py` | `KiteService`, the only class that talks to Kite. One shared instance (`get_instance()`). Holds the access token, enforces four rate limiters (historical, orders, quotes, general), runs SDK calls with `asyncio.to_thread`, converts Kite errors into `KiteServiceError`. Methods cover login/logout, profile, margins, historical candles, instruments (with a per-day symbol → token cache), quotes, orders, trades, positions, holdings, GTT, alerts (registered manually because the SDK lacks them), mutual funds and margin calculators. |
 | `analysis_service.py` | `AnalysisService.scan()`: turns candles into a pandas DataFrame and runs all four analyzers. An analyzer that lacks data is skipped instead of failing the whole scan. |
 | `ticker_service.py` | `TickerSession`: wraps `KiteTicker` (which runs on its own thread) and pushes ticks into an asyncio queue so the WebSocket route can `await` them. |
+| `ledger_service.py` | `LedgerService`: saves orders before they are sent, merges Kite's order and trade books (sync / postback), fetches charges, and rewrites P&L for touched positions. |
+| `instrument_service.py` | `InstrumentService`: bulk upsert of Kite's instrument dump, search, deactivation of instruments that disappeared. |
+| `pnl.py` | `compute_fifo_pnl()`: pure FIFO matching of fills into realised gross P&L, charges and net P&L. |
+
+### `app/db/` — database
+
+| File | What it contains |
+|---|---|
+| `base.py` | Declarative base, constraint naming rules, `Money` (`NUMERIC(18,4)`) and `JSONB` column types. |
+| `models.py` | The six tables (section 12). Must match `db/migration/`; `tests/test_migrations.py` checks it. |
+| `session.py` | Builds the engine from `.env` (TLS, pooling, PgBouncer mode), `get_db_session()` for routes. |
 
 ### `app/analysis/` — technical analysis (pure maths, no network)
 
@@ -408,6 +458,10 @@ tradingBot/
 |---|---|
 | `test_api.py` | Calls every endpoint through FastAPI's `TestClient` with a `FakeKiteService`, so no Kite account is needed. Also tests the API-key rules. |
 | `test_analysis.py` | Indicator correctness (SMA, RSI bounds, VWAP daily reset) and pattern detection on synthetic candles. |
+| `test_ledger.py` | Order recording, failures, sync, charges, P&L report, postback checksum, instrument master. |
+| `test_pnl.py` | FIFO matching: partial exits, several lots, shorts, flips, delivery sells with no recorded buy. |
+| `test_migrations.py` | The Flyway SQL and the models describe the same tables, columns, types, indexes and constraints. |
+| `conftest.py` | Gives every test its own SQLite database built from the models. |
 
 ---
 
@@ -436,6 +490,9 @@ ruff check app tests
 | `ConfigurationError: KITE_API_KEY is not configured` | Add `KITE_API_KEY` to `.env`. |
 | `502 ... failed: Incorrect api_key or access_token` | Token expired or belongs to another API key. Log in again. |
 | WebSocket closes immediately | Missing/wrong `api_key` query parameter, or no Kite session. |
+| `503 Order NOT placed: it could not be recorded` | The database is unreachable. Check `DB_*` in `.env`, TLS mode and that your IP is allowed by the provider. |
+| `relation "orders" does not exist` | Tables not created yet: run `.\scripts\flyway.ps1 migrate`. |
+| `prepared statement ... does not exist` | You connect through a transaction pooler: set `DB_USE_PGBOUNCER=true`. |
 | `ModuleNotFoundError: app` | Run commands from inside `tradingBot/` with the virtualenv active. |
 
 ---
@@ -443,6 +500,105 @@ ruff check app tests
 ## 11. Known limitations
 
 - The Kite access token lives only in memory; a restart needs a new login.
-- No database yet: orders, trades and candles are not stored (Phase 1 work).
+- Candles and analysis results are not stored; only orders, fills, charges, P&L and the instrument master are.
+- P&L covers orders in the ledger only. Positions opened before the ledger existed show as `unmatched_quantity`.
 - Analysis runs on demand per request; nothing is calculated on a schedule yet.
 - The frontend in `../frontend` is not connected to this service yet.
+
+---
+
+## 12. Database: orders, charges and P&L
+
+Orders, fills, charges, realised P&L and our own instrument master are stored
+in **PostgreSQL** (any cloud provider: AWS RDS, Azure, GCP Cloud SQL, Supabase,
+Neon, ...). The connection comes only from `.env` (section 5).
+
+### Creating and changing tables: Flyway
+
+The app never creates or alters tables. **Flyway** does, from versioned SQL
+files in `db/migration/`:
+
+| File | Purpose |
+|---|---|
+| `db/migration/V1__create_ledger_tables.sql` | The six tables below, indexes and column comments. |
+| `flyway.toml` | Flyway settings. The URL, user and password come from the `DB_*` variables, never from the file. `cleanDisabled = true`, so `flyway clean` cannot wipe the database. |
+| `scripts/flyway.ps1` | Loads `.env`, hands the connection to Flyway as `FLYWAY_*` variables (the password never appears on the command line) and runs the Flyway CLI, or the `flyway/flyway` Docker image if the CLI is not installed. |
+
+```powershell
+.\scripts\flyway.ps1 info       # applied and pending migrations
+.\scripts\flyway.ps1 migrate    # apply pending migrations
+.\scripts\flyway.ps1 validate   # fail if an applied file was edited
+```
+
+In CI or a cloud deploy, set the `DB_*` variables as secrets and run
+`flyway migrate` from this folder before starting the app.
+
+**To change the schema:** add `V2__<what_changed>.sql` (never edit a file that
+was already applied), update `app/db/models.py` to match, and run the tests:
+`tests/test_migrations.py` fails if the SQL and the models disagree.
+
+### Tables
+
+| Table | One row per | Key columns |
+|---|---|---|
+| `instruments` | Instrument in Kite's master | `instrument_token` (PK), `tradingsymbol`, `exchange`, `instrument_type`, `expiry`, `strike`, `lot_size`, `tick_size`, `is_active` |
+| `orders` | Order (placed here, or found in Kite) | `id` (PK), `order_id` (Kite, unique), `client_tag`, `source` (`api` / `external`), all order fields, `status`, `filled_quantity`, `average_price`, `request_payload`, `kite_data` (Kite's full record), `error` |
+| `order_events` | Status change / modify / cancel | `order_ref` → `orders.id`, `event_source` (`place`, `modify`, `cancel`, `sync`, `postback`), `status`, `filled_quantity`, `average_price`, `event_time` |
+| `trades` | Exchange fill | `trade_id` + `exchange` (unique), `order_id`, `quantity`, `price`, `fill_timestamp` |
+| `order_charges` | Filled order | `brokerage`, `transaction_tax` (STT/CTT), `exchange_turnover_charge`, `sebi_turnover_charge`, `stamp_duty`, `gst`, `total` |
+| `order_pnl` | Filled order | `closed_quantity`, `opened_quantity`, `unmatched_quantity`, `avg_entry_price`, `exit_price`, `gross_pnl`, `charges`, `net_pnl`, `position_after`, `charges_complete` |
+
+Money is `NUMERIC(18,4)` (exact, never floating point). Times are
+`TIMESTAMPTZ`; Kite's times are stored as IST (+05:30).
+
+### An order's life in the database
+
+1. `POST /orders/place` saves the order as `SUBMITTING` **before** calling Kite,
+   with a Kite `tag` of `kb<id>` unless you sent your own tag.
+2. Kite accepts it → `PLACED` with its `order_id`. Kite refuses it → `FAILED`
+   with the reason. The connection dies mid-request → `UNKNOWN`: Kite may have
+   the order; the next sync finds it by its tag and fills the row in.
+3. Status updates arrive two ways:
+   - `POST /api/v1/ledger/sync` pulls today's order book and trade book. Run it
+     on a schedule (every minute in market hours, and once after 3:30 PM).
+   - **Postback** (real time): set the *Postback URL* in the Kite developer
+     console to `https://<your-host>/api/v1/postback`. Kite cannot send the
+     `X-API-Key` header, so that route checks Kite's checksum
+     (`SHA-256(order_id + order_timestamp + KITE_API_SECRET)`) instead.
+   Each change adds an `order_events` row. Orders placed from the Kite app or
+   web are recorded too, with `source = external`.
+4. When an order is finished (`COMPLETE`, `CANCELLED` or `REJECTED`) with a
+   fill, its exact charges are fetched from Kite's contract-note API into
+   `order_charges`.
+5. Its position (`exchange` + `tradingsymbol` + `product`) is re-matched and
+   `order_pnl` rewritten.
+
+### How P&L is calculated
+
+Fills are matched **FIFO** within a position. A buy opens a long lot (or
+covers a short); a sell closes the oldest open lots first.
+
+- `gross_pnl` = (exit − entry) × closed quantity (reversed for shorts).
+- `charges` = this order's charges for the closed part **plus** the matching
+  share of the entry orders' charges, both spread per unit.
+- `net_pnl` = `gross_pnl − charges`: what the round trip really made.
+- An order that only opens a position has `net_pnl = 0`; its charges are
+  counted when it is closed. Its own charges are in `order_charges` meanwhile.
+- `CNC` (delivery) cannot go short: a CNC sell with no recorded buy (shares
+  bought before the ledger existed) is `unmatched_quantity`, with no P&L but
+  its charges still counted. `MIS` / `NRML` sells with nothing to close open a short.
+- `charges_complete = false` means a leg's charges are not fetched yet; the
+  next sync fills them in.
+
+### Ledger endpoints (all need `X-API-Key`, except `/postback`)
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/ledger/sync` | Pull orders and fills from Kite; fetch charges; recalculate P&L. |
+| GET | `/ledger/orders?trade_date=&symbol=&status=&source=&limit=&offset=` | Stored orders, newest first, with charges and P&L. |
+| GET | `/ledger/orders/{id}` | One order: request, Kite record, status history, fills, charges, P&L. |
+| GET | `/ledger/pnl?from_date=&to_date=&symbol=` | Every closing order in the range with gross, charges and net P&L, plus totals, winners/losers and all charges paid. |
+| POST | `/instruments/sync?exchange=NSE` | Refresh the instrument master (daily, after about 8:30 AM IST). |
+| GET | `/instruments?q=&exchange=&instrument_type=` | Search by symbol prefix or name. |
+| GET | `/instruments/{instrument_token}` | One instrument. |
+| POST | `/postback` | Kite's order-update webhook. |

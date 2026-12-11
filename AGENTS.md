@@ -1,18 +1,27 @@
 # Agent notes for kite_trading_bot
 
 ## Environment
-- Python 3.13, virtualenv at `.venv/`.
-- Install deps: `.venv/bin/python -m pip install -r requirements.txt`
+- Python 3.12+ on Windows, virtualenv at `.venv/` (use `.venv\Scripts\python`;
+  on macOS/Linux `.venv/bin/python`).
+- Install deps: `.venv\Scripts\python -m pip install -r requirements-dev.txt`
   - NOTE: numpy must be `>=2.1` — older numpy (2.0.x) fails to compile from source
     with the newer Apple clang on this machine. Prefer prebuilt wheels.
 
 ## Verification
-- Tests: `KITE_API_KEY=testkey .venv/bin/python -m pytest -q`
+- Tests (PowerShell): `$env:KITE_API_KEY='testkey'; .venv\Scripts\python -m pytest -q`
   - `KITE_API_KEY` must be set because `KiteService` requires it at construction.
-- Lint: `.venv/bin/python -m ruff check app tests`
+  - Tests need no PostgreSQL: `tests/conftest.py` gives each test a SQLite file.
+- Lint: `.venv\Scripts\python -m ruff check app tests`
+
+## Database
+- PostgreSQL (cloud), settings `DB_*` in `.env`. Tables are owned by **Flyway**:
+  `db/migration/V<n>__<name>.sql`, applied with `.\scripts\flyway.ps1 migrate`.
+- Never edit an applied migration; add a new `V<n+1>__...sql` and update
+  `app/db/models.py` to match (`tests/test_migrations.py` enforces this).
+- The app never runs `create_all` against PostgreSQL.
 
 ## Run the app
-- `.venv/bin/uvicorn app.main:app --reload`
+- `.venv\Scripts\uvicorn app.main:app --reload`
 - Docs at `/docs`; health at `/health`.
 
 

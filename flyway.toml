@@ -1,0 +1,24 @@
+# Flyway configuration (Flyway 10+). Schema changes live in db/migration as
+# V<version>__<description>.sql and are applied in version order.
+#
+# No secrets in this file: the connection comes from the same DB_* variables
+# the app uses. scripts/flyway.ps1 loads them from .env and runs Flyway, or
+# export them yourself (CI / cloud deploy) and run `flyway migrate`.
+
+[environments.default]
+url = "jdbc:postgresql://${env.DB_HOST}:${env.DB_PORT}/${env.DB_NAME}?sslmode=${env.DB_SSL_MODE}"
+user = "${env.DB_USER}"
+password = "${env.DB_PASSWORD}"
+connectRetries = 3
+
+[flyway]
+environment = "default"
+locations = ["filesystem:db/migration"]
+# Refuse to run if a migration file that was already applied has been edited.
+validateOnMigrate = true
+validateMigrationNaming = true
+# Never let `flyway clean` wipe a database by accident.
+cleanDisabled = true
+# Fail instead of applying an out-of-order migration silently.
+outOfOrder = false
+table = "flyway_schema_history"

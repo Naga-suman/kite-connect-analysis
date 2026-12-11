@@ -6,7 +6,7 @@ engine, and the FastAPI endpoints.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum
 from typing import Any
 
@@ -362,3 +362,185 @@ class MarginOrderParam(BaseModel):
     quantity: int = Field(..., gt=0)
     price: float = Field(default=0.0, ge=0)
     trigger_price: float = Field(default=0.0, ge=0)
+
+
+# --------------------------------------------------------------------------- #
+# Ledger (orders stored in PostgreSQL)
+# --------------------------------------------------------------------------- #
+
+
+class OrderChargesOut(BaseModel):
+    """Charges for the filled part of an order (rupees)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    quantity: int
+    brokerage: float
+    transaction_tax: float = Field(description="STT (equity) or CTT (commodity).")
+    transaction_tax_type: str | None = None
+    exchange_turnover_charge: float
+    sebi_turnover_charge: float
+    stamp_duty: float
+    gst: float
+    total: float
+    calculated_at: datetime
+
+
+class OrderPnlOut(BaseModel):
+    """Realised P&L of one order, FIFO-matched within its position."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    filled_quantity: int
+    closed_quantity: int = Field(description="Quantity that closed earlier lots.")
+    opened_quantity: int = Field(description="Quantity that opened or added to the position.")
+    unmatched_quantity: int = Field(description="CNC sells with no recorded buy.")
+    avg_entry_price: float | None = None
+    exit_price: float | None = None
+    gross_pnl: float
+    charges: float = Field(description="This order's and the matched entries' charges.")
+    net_pnl: float
+    position_after: int = Field(description="Signed position after this order.")
+    charges_complete: bool
+    computed_at: datetime
+
+
+class OrderEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    event_source: str
+    status: str
+    status_message: str | None = None
+    filled_quantity: int | None = None
+    average_price: float | None = None
+    event_time: datetime | None = None
+    data: dict[str, Any] | None = None
+    created_at: datetime
+
+
+class TradeOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    trade_id: str
+    order_id: str | None = None
+    exchange: str | None = None
+    tradingsymbol: str | None = None
+    transaction_type: str | None = None
+    product: str | None = None
+    quantity: int
+    price: float
+    fill_timestamp: datetime | None = None
+    exchange_timestamp: datetime | None = None
+
+
+class LedgerOrderOut(BaseModel):
+    """An order as stored in the ledger, with its charges and P&L."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int = Field(description="Ledger id (exists even when Kite gave no order_id).")
+    order_id: str | None = None
+    parent_order_id: str | None = None
+    exchange_order_id: str | None = None
+    client_tag: str | None = None
+    source: str = Field(description="'api' = placed via this service, 'external' = found in Kite.")
+    variety: str | None = None
+    exchange: str | None = None
+    tradingsymbol: str | None = None
+    instrument_token: int | None = None
+    transaction_type: str | None = None
+    product: str | None = None
+    order_type: str | None = None
+    validity: str | None = None
+    quantity: int | None = None
+    price: float | None = None
+    trigger_price: float | None = None
+    status: str
+    status_message: str | None = None
+    filled_quantity: int
+    pending_quantity: int
+    cancelled_quantity: int
+    average_price: float | None = None
+    order_timestamp: datetime | None = None
+    exchange_timestamp: datetime | None = None
+    error: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    charges: OrderChargesOut | None = None
+    pnl: OrderPnlOut | None = None
+
+
+class LedgerOrderDetail(LedgerOrderOut):
+    """Everything known about one order."""
+
+    request_payload: dict[str, Any] | None = None
+    kite_data: dict[str, Any] | None = None
+    events: list[OrderEventOut] = Field(default_factory=list)
+    trades: list[TradeOut] = Field(default_factory=list)
+
+
+class SyncSummaryOut(BaseModel):
+    orders_seen: int
+    orders_created: int
+    orders_updated: int
+    trades_saved: int
+    charges_calculated: int
+    positions_repriced: int
+    warnings: list[str]
+
+
+class PnlLine(BaseModel):
+    """One closing order in a P&L report."""
+
+    id: int
+    order_id: str | None
+    tradingsymbol: str | None
+    exchange: str | None
+    product: str | None
+    transaction_type: str | None
+    closed_at: datetime | None
+    closed_quantity: int
+    unmatched_quantity: int
+    avg_entry_price: float | None
+    exit_price: float | None
+    gross_pnl: float
+    charges: float
+    net_pnl: float
+    charges_complete: bool
+
+
+class PnlReport(BaseModel):
+    """Realised P&L over a date range (IST trading days)."""
+
+    from_date: date
+    to_date: date
+    trades_closed: int
+    winners: int
+    losers: int
+    gross_pnl: float
+    charges_on_closed: float = Field(description="Charges of the closed round trips.")
+    net_pnl: float
+    all_charges_paid: float = Field(
+        description="Every order's charges in the range, including still-open entries."
+    )
+    lines: list[PnlLine]
+
+
+class InstrumentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    instrument_token: int
+    exchange_token: int | None = None
+    tradingsymbol: str
+    name: str | None = None
+    exchange: str
+    segment: str | None = None
+    instrument_type: str | None = None
+    expiry: date | None = None
+    strike: float | None = None
+    tick_size: float | None = None
+    lot_size: int | None = None
+    last_price: float | None = None
+    is_active: bool
+    last_synced_at: datetime | None = None

@@ -50,6 +50,46 @@ class Settings(BaseSettings):
         description="Optional pre-generated access token to bypass the login flow.",
     )
 
+    # --- PostgreSQL (cloud-hosted) ---
+    # Either give the parts (DB_HOST, DB_USER, ...) or one DATABASE_URL copied
+    # from the provider's console; DATABASE_URL wins when both are set.
+    database_url: str | None = Field(
+        default=None,
+        description=(
+            "Full connection URL, e.g. postgresql://user:pass@host:5432/db?sslmode=require. "
+            "postgres:// and postgresql:// are converted to the asyncpg driver."
+        ),
+    )
+    db_host: str = Field(default="")
+    db_port: int = Field(default=5432, ge=1, le=65535)
+    db_name: str = Field(default="kite_trading_bot")
+    db_user: str = Field(default="")
+    db_password: str = Field(default="")
+    db_ssl_mode: Literal["disable", "prefer", "require", "verify-ca", "verify-full"] = Field(
+        default="require",
+        description="Cloud providers need TLS; use verify-full with DB_SSL_ROOT_CERT if you can.",
+    )
+    db_ssl_root_cert: str | None = Field(
+        default=None,
+        description="Path to the provider's CA certificate bundle (for verify-ca / verify-full).",
+    )
+    db_pool_size: int = Field(default=5, ge=1)
+    db_max_overflow: int = Field(default=5, ge=0)
+    db_pool_recycle_seconds: int = Field(
+        default=1800,
+        ge=0,
+        description="Reconnect connections older than this; cloud proxies drop idle ones.",
+    )
+    db_connect_timeout_seconds: int = Field(default=10, ge=1)
+    db_use_pgbouncer: bool = Field(
+        default=False,
+        description=(
+            "Set true when connecting through a transaction pooler (PgBouncer, Supabase "
+            "pooler, Neon pooled endpoint): disables asyncpg's prepared-statement cache."
+        ),
+    )
+    db_echo: bool = Field(default=False, description="Log every SQL statement.")
+
     # --- Rate limits (requests per second) ---
     # Mirrors Zerodha's documented per-endpoint quotas.
     historical_rate_limit: int = Field(default=3, ge=1)

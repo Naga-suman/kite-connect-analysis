@@ -48,6 +48,18 @@ class RateLimitExceededError(TradingBotError):
     status_code = 429
 
 
+class DatabaseError(TradingBotError):
+    """Raised when the database cannot be reached or a write fails."""
+
+    status_code = 503
+
+
+class NotFoundError(TradingBotError):
+    """Raised when a requested record does not exist."""
+
+    status_code = 404
+
+
 class AnalysisError(TradingBotError):
     """Raised when analysis cannot be performed (e.g. insufficient data)."""
 

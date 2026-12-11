@@ -9,11 +9,15 @@ from __future__ import annotations
 import secrets
 from functools import lru_cache
 
-from fastapi import Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.db.session import get_db_session
 from app.services.analysis_service import AnalysisService
+from app.services.instrument_service import InstrumentService
 from app.services.kite_service import KiteService
+from app.services.ledger_service import LedgerService
 
 
 def check_api_key(provided: str | None) -> None:
@@ -46,6 +50,21 @@ async def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
 async def get_kite_service() -> KiteService:
     """Provide the singleton :class:`KiteService`."""
     return await KiteService.get_instance()
+
+
+async def get_ledger_service(
+    session: AsyncSession = Depends(get_db_session),
+    kite: KiteService = Depends(get_kite_service),
+) -> LedgerService:
+    """Provide a :class:`LedgerService` bound to this request's DB session."""
+    return LedgerService(session, kite)
+
+
+async def get_instrument_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> InstrumentService:
+    """Provide an :class:`InstrumentService` bound to this request's DB session."""
+    return InstrumentService(session)
 
 
 @lru_cache(maxsize=1)

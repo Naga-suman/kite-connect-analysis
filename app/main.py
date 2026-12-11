@@ -17,6 +17,7 @@ from app.api.v1.router import api_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import TradingBotError
 from app.core.logging import configure_logging, get_logger
+from app.db.session import dispose_engine
 
 logger = get_logger(__name__)
 
@@ -29,6 +30,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await dispose_engine()
         logger.info("Shutting down %s", settings.app_name)
 
 
