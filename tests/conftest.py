@@ -16,7 +16,14 @@ from app.db.session import reset_engine
 
 @pytest.fixture(autouse=True)
 def test_database(tmp_path, monkeypatch):
-    """Point the app at a fresh SQLite file with every table created."""
+    """Point the app at a fresh SQLite file with every table created.
+
+    Also runs each test from an empty folder, so the developer's real
+    ``.env`` (API token, Kite keys, cloud database) is never read by tests.
+    """
+    monkeypatch.chdir(tmp_path)
+    for name in ("API_AUTH_TOKEN", "KITE_API_SECRET", "KITE_ACCESS_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
     path = tmp_path / "ledger.db"
     sync_engine = create_engine(f"sqlite:///{path}")
     Base.metadata.create_all(sync_engine)

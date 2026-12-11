@@ -10,8 +10,10 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
+import asyncpg
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.v1.router import api_router
 from app.core.config import Settings, get_settings
@@ -65,6 +67,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status_code=exc.status_code,
             content={"error": exc.__class__.__name__, "detail": exc.message},
         )
+
+    async def _handle_database_error(_request: Request, exc: Exception) -> JSONResponse:
+        """Any database failure not handled closer to its source: 503, no internals."""
+        logger.error("Database error: %s: %s", exc.__class__.__name__, exc)
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": "DatabaseError",
+                "detail": f"The database is unavailable ({exc.__class__.__name__}).",
+            },
+        )
+
+    for db_error in (SQLAlchemyError, asyncpg.PostgresError, asyncpg.InterfaceError):
+        app.add_exception_handler(db_error, _handle_database_error)
 
     @app.get("/health", tags=["health"], summary="Liveness probe")
     async def health() -> dict[str, str]:

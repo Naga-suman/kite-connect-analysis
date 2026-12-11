@@ -315,6 +315,19 @@ def test_postback_with_bad_checksum_is_refused(client):
     assert client.get("/api/v1/ledger/orders").json() == []
 
 
+def test_unreachable_database_is_a_clean_503(client, tmp_path, monkeypatch):
+    from app.db.session import reset_engine
+
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path}/missing-dir/x.db")
+    get_settings.cache_clear()
+    reset_engine()
+
+    resp = client.get("/api/v1/ledger/orders")
+    assert resp.status_code == 503
+    assert resp.json()["error"] == "DatabaseError"
+    assert "Traceback" not in resp.text
+
+
 def test_order_not_in_ledger_is_404(client):
     assert client.get("/api/v1/ledger/orders/999").status_code == 404
 
