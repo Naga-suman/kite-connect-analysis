@@ -23,6 +23,10 @@ _TYPE_ALIASES = {
 }
 
 
+# name, type (DOUBLE PRECISION is two words; NUMERIC(18, 4) has a size), rest
+_COLUMN = r"(\w+)\s+([A-Z]+(?: PRECISION)?(?:\s*\(\s*\d+\s*(?:,\s*\d+\s*)?\))?)(.*)"
+
+
 def _norm_type(text: str) -> str:
     text = re.sub(r"\s+", " ", text.strip().upper())
     text = re.sub(r"\s*,\s*", ",", text)
@@ -51,7 +55,7 @@ def _parse(sql: str):
             if line.startswith("CONSTRAINT"):
                 constraints.add(line.split()[1])
                 continue
-            match = re.match(r"(\w+)\s+([A-Z]+(?:\s*\(\s*\d+\s*(?:,\s*\d+\s*)?\))?)(.*)", line)
+            match = re.match(_COLUMN, line)
             assert match, f"cannot parse column line in {name}: {line!r}"
             col, type_, rest = match.groups()
             columns[col] = (_norm_type(type_), "NOT NULL" in rest.upper())

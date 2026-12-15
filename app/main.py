@@ -17,9 +17,10 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.v1.router import api_router
 from app.core.config import Settings, get_settings
-from app.core.exceptions import TradingBotError
+from app.core.exceptions import ConfigurationError, TradingBotError
 from app.core.logging import configure_logging, get_logger
-from app.db.session import dispose_engine
+from app.db.session import dispose_engine, get_sessionmaker
+from app.marketdata.supervisor import MarketDataSupervisor
 
 logger = get_logger(__name__)
 
@@ -29,9 +30,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Manage application startup and shutdown."""
     settings: Settings = app.state.settings
     logger.info("Starting %s (env=%s)", settings.app_name, settings.app_env)
+    supervisor = None
+    if settings.market_data_enabled:
+        try:
+            supervisor = MarketDataSupervisor(settings, get_sessionmaker())
+        except ConfigurationError as exc:
+            logger.warning("Market data store disabled: %s", exc.message)
+        else:
+            supervisor.start()
+    app.state.market_data = supervisor
     try:
         yield
     finally:
+        if supervisor is not None:
+            await supervisor.stop()
         await dispose_engine()
         logger.info("Shutting down %s", settings.app_name)
 

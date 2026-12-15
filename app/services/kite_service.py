@@ -229,9 +229,7 @@ class KiteService:
         Returns:
             ``True`` if the session was invalidated.
         """
-        result = await self._execute(
-            self._general_limiter, self._kite.invalidate_access_token
-        )
+        result = await self._execute(self._general_limiter, self._kite.invalidate_access_token)
         self._access_token = None
         logger.info("Kite session invalidated (logout).")
         return bool(result)
@@ -257,7 +255,7 @@ class KiteService:
     # Market data
     # ------------------------------------------------------------------ #
 
-    async def get_historical_data(
+    async def get_historical_rows(
         self,
         instrument_token: int,
         from_date: datetime,
@@ -266,24 +264,16 @@ class KiteService:
         *,
         continuous: bool = False,
         oi: bool = False,
-    ) -> list[Candle]:
-        """Fetch historical OHLCV candles, honouring the historical rate limit.
+    ) -> list[dict[str, Any]]:
+        """Fetch raw historical candles (Kite's dicts), honouring the rate limit.
 
-        Args:
-            instrument_token: Numeric instrument token.
-            from_date: Start of the range (inclusive).
-            to_date: End of the range (inclusive).
-            interval: Candle interval, e.g. ``"5minute"`` or ``"day"``.
-            continuous: Whether to stitch continuous futures data.
-            oi: Whether to include open interest.
-
-        Returns:
-            A list of :class:`Candle` objects in chronological order.
+        Each row has ``date`` (timezone-aware, IST), ``open``, ``high``,
+        ``low``, ``close``, ``volume`` and, with ``oi=True``, ``oi``.
         """
         self._require_auth()
         await self._historical_limiter.acquire()
         try:
-            raw = await asyncio.to_thread(
+            return await asyncio.to_thread(
                 self._kite.historical_data,
                 instrument_token,
                 from_date,
@@ -295,6 +285,29 @@ class KiteService:
         except KiteException as exc:
             raise KiteServiceError(f"Historical data request failed: {exc}") from exc
 
+    async def get_historical_data(
+        self,
+        instrument_token: int,
+        from_date: datetime,
+        to_date: datetime,
+        interval: str,
+        *,
+        continuous: bool = False,
+        oi: bool = False,
+    ) -> list[Candle]:
+        """Fetch historical OHLCV candles as :class:`Candle` objects, oldest first.
+
+        Args:
+            instrument_token: Numeric instrument token.
+            from_date: Start of the range (inclusive).
+            to_date: End of the range (inclusive).
+            interval: Candle interval, e.g. ``"5minute"`` or ``"day"``.
+            continuous: Whether to stitch continuous futures data.
+            oi: Whether to include open interest.
+        """
+        raw = await self.get_historical_rows(
+            instrument_token, from_date, to_date, interval, continuous=continuous, oi=oi
+        )
         return [
             Candle(
                 timestamp=row["date"],
@@ -348,8 +361,7 @@ class KiteService:
             return cached[1]
         instruments = await self.get_instruments(exchange)
         mapping = {
-            row["tradingsymbol"].upper(): int(row["instrument_token"])
-            for row in instruments
+            row["tradingsymbol"].upper(): int(row["instrument_token"]) for row in instruments
         }
         self._instrument_cache[exchange] = (today, mapping)
         logger.info("Cached %d instruments for exchange=%s", len(mapping), exchange)
@@ -420,9 +432,7 @@ class KiteService:
         logger.info("Order placed: id=%s symbol=%s", order_id, order.tradingsymbol)
         return str(order_id)
 
-    async def modify_order(
-        self, variety: str, order_id: str, changes: dict[str, Any]
-    ) -> str:
+    async def modify_order(self, variety: str, order_id: str, changes: dict[str, Any]) -> str:
         """Modify an open / pending order.
 
         Args:
@@ -621,9 +631,7 @@ class KiteService:
 
     async def cancel_mf_order(self, order_id: str) -> str:
         """Cancel a mutual fund order."""
-        result = await self._execute(
-            self._general_limiter, self._kite.cancel_mf_order, order_id
-        )
+        result = await self._execute(self._general_limiter, self._kite.cancel_mf_order, order_id)
         return str(_extract(result, "order_id", default=order_id))
 
     async def get_mf_sips(self, sip_id: str | None = None) -> Any:

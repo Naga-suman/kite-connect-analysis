@@ -19,6 +19,10 @@
 - Never edit an applied migration; add a new `V<n+1>__...sql` and update
   `app/db/models.py` to match (`tests/test_migrations.py` enforces this).
 - The app never runs `create_all` against PostgreSQL.
+- `app/marketdata/` owns the candle store (`candles_1m`, `candles_1d`, ...),
+  shared read-only with the separate analysis-service repository: changing
+  those tables or the `NOTIFY candles_1m` payload is a contract change.
+- Tests set `MARKET_DATA_ENABLED=false` (no background workers).
 
 ## Run the app
 - `.venv\Scripts\uvicorn app.main:app --reload`

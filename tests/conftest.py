@@ -30,6 +30,8 @@ def test_database(tmp_path, monkeypatch):
     sync_engine.dispose()
 
     monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{path}")
+    # No background backfills or live feed while tests run.
+    monkeypatch.setenv("MARKET_DATA_ENABLED", "false")
     get_settings.cache_clear()
     reset_engine()
     yield path

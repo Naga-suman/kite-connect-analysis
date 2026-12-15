@@ -14,6 +14,7 @@ from app.api.v1 import (
     ledger,
     margins,
     market,
+    market_data,
     mf,
     orders,
     portfolio,
@@ -40,6 +41,7 @@ _protected.include_router(mf.router)
 _protected.include_router(margins.router)
 _protected.include_router(ledger.router)
 _protected.include_router(instruments.router)
+_protected.include_router(market_data.router)
 api_router.include_router(_protected)
 api_router.include_router(ws.router)
 # Kite cannot send X-API-Key; the postback route verifies Kite's checksum instead.

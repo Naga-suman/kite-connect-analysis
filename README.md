@@ -29,6 +29,7 @@ later phases and will call this service.
 10. [Troubleshooting](#10-troubleshooting)
 11. [Known limitations](#11-known-limitations)
 12. [Database: orders, charges and P&L](#12-database-orders-charges-and-pl)
+13. [Market data store](#13-market-data-store-candles-for-the-analysis-service)
 
 ---
 
@@ -533,19 +534,19 @@ files in `db/migration/`:
 In CI or a cloud deploy, set the `DB_*` variables as secrets and run
 `flyway migrate` from this folder before starting the app.
 
-> **Current state of the Supabase database:** `V1` was applied **by hand**
-> (Flyway was not installed yet), so Flyway has no history of it. Before the
-> first Flyway run against that database, record it as applied, once:
+> **Current state of the Supabase database:** `V1` and `V2` were applied
+> **by hand** (Flyway was not installed yet), so Flyway has no history of them.
+> Before the first Flyway run against that database, record them as applied, once:
 >
 > ```powershell
-> $env:FLYWAY_BASELINE_VERSION = "1"; .\scripts\flyway.ps1 baseline; Remove-Item Env:FLYWAY_BASELINE_VERSION
-> .\scripts\flyway.ps1 info    # should show V1 as "Baseline" and nothing pending
+> $env:FLYWAY_BASELINE_VERSION = "2"; .\scripts\flyway.ps1 baseline; Remove-Item Env:FLYWAY_BASELINE_VERSION
+> .\scripts\flyway.ps1 info    # should show V2 as "Baseline" and nothing pending
 > ```
 >
 > Without this, `migrate` would try to create the tables again and fail.
-> A brand-new database needs none of this: `migrate` applies `V1` itself.
+> A brand-new database needs none of this: `migrate` applies every file itself.
 
-**To change the schema:** add `V2__<what_changed>.sql` (never edit a file that
+**To change the schema:** add `V3__<what_changed>.sql` (never edit a file that
 was already applied), update `app/db/models.py` to match, and run the tests:
 `tests/test_migrations.py` fails if the SQL and the models disagree.
 
@@ -614,3 +615,74 @@ covers a short); a sell closes the oldest open lots first.
 | GET | `/instruments?q=&exchange=&instrument_type=` | Search by symbol prefix or name. |
 | GET | `/instruments/{instrument_token}` | One instrument. |
 | POST | `/postback` | Kite's order-update webhook. |
+
+## 13. Market data store (candles for the analysis service)
+
+Technical analysis runs in a separate service, **analysis-service**, which
+needs a lot of history and recomputes on every new candle. It never calls
+Kite: this gateway is the only holder of the Kite session and its
+3-requests-per-second historical quota, so it downloads candles into
+PostgreSQL and the analysis service reads them from there.
+
+```
+ Kite historical API ──► backfill worker ──┐
+                                          ├──► candles_1m / candles_1d ──► analysis-service
+ Kite WebSocket ticks ─► live feed ────────┘         │                       (reads)
+                                                     └── NOTIFY candles_1m ─► (live analysis)
+```
+
+* **Only 1-minute and daily candles are stored.** 3, 5, 10, 15, 30 and 60
+  minute candles are computed from 1-minute ones by the analysis service
+  (aligned to the 09:15 open, as Kite does). Daily candles come from Kite,
+  because the exchange's official close is not the last 1-minute close.
+* **Backfills** are queued in `backfill_jobs` and run in the background,
+  split into requests Kite accepts (60 days of minutes, 2000 days of days),
+  one at a time under the rate limit. Higher `priority` runs first, so a
+  request from the analysis service overtakes bulk downloads. Only days not
+  already in `candle_coverage` are downloaded, so repeating a request is cheap.
+  Jobs wait while Kite is not logged in, and resume after a restart.
+* **Live candles**: during the session (09:10–15:35 IST, weekdays) one Kite
+  WebSocket connection streams every watchlist instrument marked `live`.
+  Ticks become 1-minute candles (volume from Kite's cumulative day volume); a
+  candle is written about 2 seconds after its minute ends, followed by
+  `NOTIFY candles_1m` with `{"ts": ..., "tokens": [...]}` for listeners.
+* **After the close** (15:45 IST) today's 1-minute candles are downloaded
+  again from Kite and replace the live-built ones (`source` = `kite`).
+* **Every day** (and whenever the watchlist changes) missing history is
+  queued so each watchlist instrument has `MINUTE_HISTORY_DAYS` (180) of
+  1-minute and `DAILY_HISTORY_DAYS` (2000) of daily candles.
+
+| Table | Holds |
+|---|---|
+| `candles_1m` | `(instrument_token, ts)` PK; OHLC, `volume`, `oi`, `source` (`kite` / `live`) |
+| `candles_1d` | `(instrument_token, trade_date)` PK; official daily OHLC, `volume`, `oi` |
+| `candle_coverage` | Per instrument and interval, the one contiguous date range fully downloaded |
+| `watchlist` | Instruments kept backfilled; `live` ones are streamed during the session |
+| `backfill_jobs` | Download queue: range, `priority`, `status`, progress, `error` |
+
+**Endpoints** (`X-API-Key` required), under `/api/v1/market-data`:
+
+| Method and path | What it does |
+|---|---|
+| `GET/POST /watchlist`, `DELETE /watchlist/{token}` | List, add (`{"symbols": ["NSE:INFY"], "live": true}`), remove |
+| `POST /backfill` | Queue a download: `{"symbol": "NSE:INFY", "interval": "minute", "from_date": "...", "to_date": "..."}` |
+| `GET /backfill`, `GET /backfill/{id}?wait=30` | Jobs; `wait` holds the request until the job finishes (up to 60 s) |
+| `GET /coverage/{token}` | What is downloaded, per interval |
+| `GET /candles/{token}?interval=minute&from_date=&to_date=` | Stored candles |
+| `GET /feed` | Live feed and backfill worker status |
+
+**Getting started:** log in to Kite, run `POST /api/v1/instruments/sync?exchange=NSE`
+(the watchlist resolves symbols from the instrument master), then add
+instruments to the watchlist. Their history starts downloading at once.
+
+Settings: `MARKET_DATA_ENABLED`, `LIVE_FEED_ENABLED`, `MINUTE_HISTORY_DAYS`,
+`DAILY_HISTORY_DAYS`, `LIVE_CANDLE_GRACE_SECONDS` (see `.env.example`).
+
+**Storage:** about 100 bytes per 1-minute candle with its index, roughly
+37,500 rows per instrument per 100 trading days: 50 instruments with a year
+of minutes (~94,000 candles each) is about 0.5 GB; the Nifty 500 is about 5 GB.
+
+**Limits:** Kite keeps no history for expired futures and options (only
+continuous daily futures), so keep F&O contracts on the watchlist while they
+trade. The live feed uses one of Kite's 3 WebSocket connections per API key;
+each `/ws/ticks` client uses another.

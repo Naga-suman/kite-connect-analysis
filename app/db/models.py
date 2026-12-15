@@ -24,12 +24,14 @@ from sqlalchemy import (
     Boolean,
     Date,
     DateTime,
+    Double,
     ForeignKey,
     Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
     true,
 )
@@ -277,3 +279,91 @@ class OrderPnl(Base):
     )
 
     order: Mapped[Order] = relationship(back_populates="pnl")
+
+
+# --------------------------------------------------------------------------- #
+# Market data (V2): candles shared with the analysis service
+# --------------------------------------------------------------------------- #
+
+
+class Candle1m(Base):
+    """A 1-minute candle; ``ts`` is its open time."""
+
+    __tablename__ = "candles_1m"
+
+    instrument_token: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    ts: Mapped[datetime] = mapped_column(Timestamp, primary_key=True)
+    open: Mapped[float] = mapped_column(Double, nullable=False)
+    high: Mapped[float] = mapped_column(Double, nullable=False)
+    low: Mapped[float] = mapped_column(Double, nullable=False)
+    close: Mapped[float] = mapped_column(Double, nullable=False)
+    volume: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    oi: Mapped[int | None] = mapped_column(BigInteger)
+    #: ``kite`` (historical API, authoritative) or ``live`` (built from ticks).
+    source: Mapped[str] = mapped_column(String(8), nullable=False)
+
+
+class Candle1d(Base):
+    """An official daily candle from Kite."""
+
+    __tablename__ = "candles_1d"
+
+    instrument_token: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    trade_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    open: Mapped[float] = mapped_column(Double, nullable=False)
+    high: Mapped[float] = mapped_column(Double, nullable=False)
+    low: Mapped[float] = mapped_column(Double, nullable=False)
+    close: Mapped[float] = mapped_column(Double, nullable=False)
+    volume: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    oi: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class CandleCoverage(Base):
+    """The contiguous date range fully fetched from Kite for one instrument."""
+
+    __tablename__ = "candle_coverage"
+
+    instrument_token: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    #: ``minute`` or ``day``.
+    interval: Mapped[str] = mapped_column(String(8), primary_key=True)
+    from_date: Mapped[date] = mapped_column(Date, nullable=False)
+    to_date: Mapped[date] = mapped_column(Date, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        Timestamp, nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class WatchlistItem(TimestampMixin, Base):
+    """An instrument kept backfilled and, if ``live``, streamed during the session."""
+
+    __tablename__ = "watchlist"
+
+    instrument_token: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    exchange: Mapped[str] = mapped_column(String(16), nullable=False)
+    tradingsymbol: Mapped[str] = mapped_column(String(64), nullable=False)
+    live: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=true())
+
+
+class BackfillJob(TimestampMixin, Base):
+    """A historical download, run in chunks that fit Kite's per-request limits."""
+
+    __tablename__ = "backfill_jobs"
+    __table_args__ = (Index("ix_backfill_jobs_status_priority", "status", "priority"),)
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    instrument_token: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    interval: Mapped[str] = mapped_column(String(8), nullable=False)
+    from_date: Mapped[date] = mapped_column(Date, nullable=False)
+    to_date: Mapped[date] = mapped_column(Date, nullable=False)
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    #: ``PENDING``, ``RUNNING``, ``DONE`` or ``FAILED``.
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    requested_by: Mapped[str] = mapped_column(String(32), nullable=False)
+    #: Re-download even what coverage says is already fetched.
+    force: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
+    chunks_total: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    chunks_done: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    rows_written: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    error: Mapped[str | None] = mapped_column(Text)
+    started_at: Mapped[datetime | None] = mapped_column(Timestamp)
+    finished_at: Mapped[datetime | None] = mapped_column(Timestamp)

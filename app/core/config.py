@@ -90,6 +90,28 @@ class Settings(BaseSettings):
     )
     db_echo: bool = Field(default=False, description="Log every SQL statement.")
 
+    # --- Market data store (candles shared with the analysis service) ---
+    market_data_enabled: bool = Field(
+        default=True,
+        description="Run the backfill worker and the market data supervisor in the background.",
+    )
+    live_feed_enabled: bool = Field(
+        default=True,
+        description="Stream the live watchlist during market hours and build 1-minute candles.",
+    )
+    minute_history_days: int = Field(
+        default=180, ge=1, description="Calendar days of 1-minute candles kept per watchlist entry."
+    )
+    daily_history_days: int = Field(
+        default=2000, ge=1, description="Calendar days of daily candles kept per watchlist entry."
+    )
+    live_candle_grace_seconds: float = Field(
+        default=2.0,
+        ge=0,
+        le=30,
+        description="Wait this long after a minute ends for late ticks before closing its candle.",
+    )
+
     # --- Rate limits (requests per second) ---
     # Mirrors Zerodha's documented per-endpoint quotas.
     historical_rate_limit: int = Field(default=3, ge=1)

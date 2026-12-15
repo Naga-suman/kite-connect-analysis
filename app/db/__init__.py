@@ -1,6 +1,31 @@
 """PostgreSQL persistence: models, engine and sessions."""
 
 from app.db.base import Base
-from app.db.models import Instrument, Order, OrderCharges, OrderEvent, OrderPnl, Trade
+from app.db.models import (
+    BackfillJob,
+    Candle1d,
+    Candle1m,
+    CandleCoverage,
+    Instrument,
+    Order,
+    OrderCharges,
+    OrderEvent,
+    OrderPnl,
+    Trade,
+    WatchlistItem,
+)
 
-__all__ = ["Base", "Instrument", "Order", "OrderCharges", "OrderEvent", "OrderPnl", "Trade"]
+__all__ = [
+    "BackfillJob",
+    "Base",
+    "Candle1d",
+    "Candle1m",
+    "CandleCoverage",
+    "Instrument",
+    "Order",
+    "OrderCharges",
+    "OrderEvent",
+    "OrderPnl",
+    "Trade",
+    "WatchlistItem",
+]
