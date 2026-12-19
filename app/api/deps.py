@@ -21,7 +21,7 @@ from app.services.ledger_service import LedgerService
 
 
 def check_api_key(provided: str | None) -> None:
-    """Validate a client-supplied API key against ``API_AUTH_TOKEN``.
+    """Validate a client-supplied API key against ``SERVICE_API_KEY``.
 
     Fails closed: if no token is configured every request is refused, so the
     order endpoints can never be exposed unauthenticated by accident.
@@ -29,11 +29,11 @@ def check_api_key(provided: str | None) -> None:
     Raises:
         HTTPException: 503 when auth is not configured, 401 on a bad/missing key.
     """
-    expected = get_settings().api_auth_token
+    expected = get_settings().service_api_key
     if not expected:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="API_AUTH_TOKEN is not configured on the server.",
+            detail="SERVICE_API_KEY is not configured on the server.",
         )
     if not provided or not secrets.compare_digest(provided, expected):
         raise HTTPException(

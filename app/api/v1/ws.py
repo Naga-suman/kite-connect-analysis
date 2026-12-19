@@ -20,7 +20,7 @@ async def stream_ticks(
     websocket: WebSocket,
     tokens: str = Query(..., description="Comma-separated instrument tokens."),
     mode: str = Query(default="quote", description="ltp | quote | full."),
-    api_key: str | None = Query(default=None, description="Same value as API_AUTH_TOKEN."),
+    api_key: str | None = Query(default=None, description="Same value as SERVICE_API_KEY."),
 ) -> None:
     """Stream live ticks for the requested instrument tokens.
 

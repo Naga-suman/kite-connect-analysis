@@ -15,6 +15,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.api import kite_callback
 from app.api.v1.router import api_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import ConfigurationError, TradingBotError
@@ -70,6 +71,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
 
     app.include_router(api_router, prefix=settings.api_v1_prefix)
+    # Kite's login redirect: outside /api/v1 and without X-API-Key (see module).
+    app.include_router(kite_callback.router)
 
     @app.exception_handler(TradingBotError)
     async def _handle_domain_error(_request: Request, exc: TradingBotError) -> JSONResponse:

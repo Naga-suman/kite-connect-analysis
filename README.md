@@ -46,7 +46,7 @@ later phases and will call this service.
 | **GTT** | Good-Till-Triggered order: Kite places the order when a price condition is hit. |
 | **OHLCV candle** | One bar of price data: Open, High, Low, Close, Volume over an interval (1 minute, 5 minutes, 1 day, …). |
 | **VWAP** | Volume Weighted Average Price. Intraday benchmark; resets every trading day. |
-| **API_AUTH_TOKEN** | *This service's own* password. Every request to `/api/v1/...` must send it in the `X-API-Key` header. Not related to Kite. |
+| **SERVICE_API_KEY** | *This service's own* password. Every request to `/api/v1/...` must send it in the `X-API-Key` header. Not related to Kite. |
 
 ---
 
@@ -54,7 +54,7 @@ later phases and will call this service.
 
 ```text
  Your client (curl / Postman / frontend / other services)
-        │  HTTP + header X-API-Key: <API_AUTH_TOKEN>
+        │  HTTP + header X-API-Key: <SERVICE_API_KEY>
         ▼
  ┌──────────────────────────────────────────────────────────────┐
  │ FastAPI app  (app/main.py)                                     │
@@ -160,7 +160,7 @@ pip install -r requirements.txt
 Create your config file and fill it in (see [section 5](#5-configuration-env)):
 
 ```bash
-cp .env.example .env
+# settings live in the shared ../.env (names: .env.example)
 ```
 
 Fill in the `DB_*` values for your cloud PostgreSQL and create the tables with
@@ -170,7 +170,7 @@ Flyway (see [section 12](#12-database-orders-charges-and-pl)):
 .\scripts\flyway.ps1 migrate
 ```
 
-Generate a value for `API_AUTH_TOKEN` and paste it into `.env`:
+Generate a value for `SERVICE_API_KEY` and paste it into `.env`:
 
 ```bash
 python -c "import secrets; print(secrets.token_urlsafe(32))"
@@ -191,18 +191,19 @@ curl http://localhost:8000/health
 Expected: `{"status":"ok","app":"kite_trading_bot"}`.
 
 Open the interactive API docs at **http://localhost:8000/docs**. Every
-endpoint there has an `x-api-key` field: paste your `API_AUTH_TOKEN` into it,
+endpoint there has an `x-api-key` field: paste your `SERVICE_API_KEY` into it,
 then click **Execute**. You can also use the Postman collection in `postman/`.
 
 ---
 
 ## 5. Configuration (.env)
 
-All settings are read by `app/core/config.py`. Names are case-insensitive.
+All settings are read by `app/core/config.py` from one file shared by every
+service: `.env` in the parent folder. Names are case-insensitive.
 
 | Variable | Required | Default | What it does |
 |---|---|---|---|
-| `API_AUTH_TOKEN` | **Yes** | — | Password for this API. Sent as `X-API-Key`. While unset, every `/api/v1` call returns **503**. |
+| `SERVICE_API_KEY` | **Yes** | — | Password for this API. Sent as `X-API-Key`. While unset, every `/api/v1` call returns **503**. |
 | `KITE_API_KEY` | Yes (to start) | — | From the Kite developer console. The app refuses to create the Kite client without it. |
 | `KITE_API_SECRET` | For login | — | Needed to turn a request_token into an access_token. |
 | `KITE_ACCESS_TOKEN` | No | — | Today's access token, if you already have one. Skips the login flow. |
@@ -238,21 +239,26 @@ Never commit `.env`. It is git-ignored.
 Kite access tokens expire daily, so this is a **once-per-day** step.
 
 1. **One-time setup:** in the Kite developer console set your app's
-   *Redirect URL* (e.g. `http://localhost:3000/auth/callback`).
+   *Redirect URL* to this service's callback:
+   `http://<host>:<port>/kite/callback` (locally `http://localhost:8000/kite/callback`).
 2. Get the login URL:
 
    ```bash
-   curl -H "X-API-Key: $API_AUTH_TOKEN" http://localhost:8000/api/v1/auth/login-url
+   curl -H "X-API-Key: $SERVICE_API_KEY" http://localhost:8000/api/v1/auth/login-url
    ```
 
 3. Open the returned `login_url` in a browser and log in to Zerodha.
-4. Kite redirects to your Redirect URL with `?request_token=XXXX&status=success`.
-   Copy the `request_token`.
-5. Exchange it for a session (within a few minutes):
+4. Kite redirects the browser to `/kite/callback?...&status=success&request_token=XXXX`.
+   The service exchanges the token itself and shows "Kite login complete".
+   This route needs no `X-API-Key` (a browser redirect cannot send one);
+   the access token is never shown on the page.
 
-   ```bash
-   curl -X POST -H "X-API-Key: $API_AUTH_TOKEN" -H "Content-Type: application/json" -d '{"request_token": "XXXX"}' http://localhost:8000/api/v1/auth/session
-   ```
+**Manual alternative:** if the redirect points elsewhere, copy the
+`request_token` and exchange it within a few minutes:
+
+```bash
+curl -X POST -H "X-API-Key: $SERVICE_API_KEY" -H "Content-Type: application/json" -d '{"request_token": "XXXX"}' http://localhost:8000/api/v1/auth/session
+```
 
 The service keeps the access token **in memory**. If you restart the server,
 log in again or put the token in `KITE_ACCESS_TOKEN`.
@@ -262,7 +268,7 @@ log in again or put the token in `KITE_ACCESS_TOKEN`.
 ## 7. Using the API
 
 Every route below is under `/api/v1` and needs the header
-`X-API-Key: <API_AUTH_TOKEN>`. Full request/response shapes are in `/docs`.
+`X-API-Key: <SERVICE_API_KEY>`. Full request/response shapes are in `/docs`.
 
 ### Auth and user — `app/api/v1/auth.py`, `user.py`
 
@@ -270,6 +276,7 @@ Every route below is under `/api/v1` and needs the header
 |---|---|---|
 | GET | `/auth/login-url` | Kite login URL |
 | POST | `/auth/session` | Exchange `request_token` for an access token |
+| GET | `/kite/callback` (no `/api/v1`, no key) | Kite login redirect; exchanges the token |
 | DELETE | `/auth/session` | Log out (invalidate the access token) |
 | GET | `/user/profile` | Your Zerodha profile |
 | GET | `/user/margins?segment=equity` | Funds and margins (`segment` optional) |
@@ -298,7 +305,7 @@ Every route below is under `/api/v1` and needs the header
 Example: buy 1 INFY intraday at market price.
 
 ```bash
-curl -X POST -H "X-API-Key: $API_AUTH_TOKEN" -H "Content-Type: application/json" -d '{"tradingsymbol": "INFY", "transaction_type": "BUY", "quantity": 1}' http://localhost:8000/api/v1/orders/place
+curl -X POST -H "X-API-Key: $SERVICE_API_KEY" -H "Content-Type: application/json" -d '{"tradingsymbol": "INFY", "transaction_type": "BUY", "quantity": 1}' http://localhost:8000/api/v1/orders/place
 ```
 
 > ⚠️ This places a **real order** on your Zerodha account.
@@ -346,7 +353,7 @@ The response contains:
 ### Live ticks — `ws.py`
 
 ```text
-ws://localhost:8000/api/v1/ws/ticks?tokens=408065,738561&mode=full&api_key=<API_AUTH_TOKEN>
+ws://localhost:8000/api/v1/ws/ticks?tokens=408065,738561&mode=full&api_key=<SERVICE_API_KEY>
 ```
 
 `mode` is `ltp`, `quote` or `full`. The key goes in the URL because browsers
@@ -356,7 +363,7 @@ can't set headers on WebSockets. You need an active Kite session (section 6).
 
 Import `postman/kite_trading_bot.postman_collection.json` and
 `postman/kite_trading_bot.postman_environment.json`. Add an `X-API-Key` header
-to the collection with your `API_AUTH_TOKEN`.
+to the collection with your `SERVICE_API_KEY`.
 
 ---
 
@@ -407,7 +414,7 @@ tradingBot/
 
 | File | What it contains |
 |---|---|
-| `deps.py` | `check_api_key` / `require_api_key`: the `X-API-Key` check (503 if `API_AUTH_TOKEN` unset, 401 if wrong). `get_kite_service()` and `get_analysis_service()` hand services to routes; tests replace them with fakes. |
+| `deps.py` | `check_api_key` / `require_api_key`: the `X-API-Key` check (503 if `SERVICE_API_KEY` unset, 401 if wrong). `get_kite_service()` and `get_analysis_service()` hand services to routes; tests replace them with fakes. |
 | `v1/router.py` | Mounts every route file. All HTTP routers go under a router that requires the API key; the WebSocket router checks the key itself. |
 | `v1/auth.py` | Kite login URL, create session, logout. |
 | `v1/user.py` | Profile and margins. |
@@ -485,7 +492,7 @@ ruff check app tests
 
 | Symptom | Cause / fix |
 |---|---|
-| `503 API_AUTH_TOKEN is not configured` | Set `API_AUTH_TOKEN` in `.env` and restart. |
+| `503 SERVICE_API_KEY is not configured` | Set `SERVICE_API_KEY` in `.env` and restart. |
 | `401 Invalid or missing API key` | Send `X-API-Key` with exactly the `.env` value. |
 | `401 No active Kite session` | Do the login flow (section 6) or set `KITE_ACCESS_TOKEN`. Tokens expire daily. |
 | `ConfigurationError: KITE_API_KEY is not configured` | Add `KITE_API_KEY` to `.env`. |

@@ -192,13 +192,13 @@ API_TOKEN = "test-api-token"
 
 @pytest.fixture
 def make_client(monkeypatch):
-    """Build a TestClient with the given API_AUTH_TOKEN (None = unset)."""
+    """Build a TestClient with the given SERVICE_API_KEY (None = unset)."""
 
     def _make(token: str | None = API_TOKEN, send_key: str | None = API_TOKEN) -> TestClient:
         if token is None:
-            monkeypatch.delenv("API_AUTH_TOKEN", raising=False)
+            monkeypatch.delenv("SERVICE_API_KEY", raising=False)
         else:
-            monkeypatch.setenv("API_AUTH_TOKEN", token)
+            monkeypatch.setenv("SERVICE_API_KEY", token)
         get_settings.cache_clear()
         app = create_app()
         app.dependency_overrides[get_kite_service] = lambda: FakeKiteService()
@@ -405,3 +405,44 @@ def test_margin_calculators(client: TestClient):
     assert client.post("/api/v1/margins/orders", json=order).json()[0]["total"] == 1000.0
     assert "initial" in client.post("/api/v1/margins/basket", json=order).json()
     assert client.post("/api/v1/margins/charges", json=order).json()[0]["charges"]["total"] == 12.5
+
+
+CALLBACK = "/kite/callback?action=login&type=login&status=success&request_token=rt"
+
+
+def test_kite_callback_exchanges_token_without_api_key(make_client):
+    seen = []
+
+    class Recording(FakeKiteService):
+        async def generate_session(self, request_token):
+            seen.append(request_token)
+            return SessionResponse(user_id="AB1234", access_token="SECRET-ACCESS")
+
+    client = make_client(send_key=None)
+    client.app.dependency_overrides[get_kite_service] = lambda: Recording()
+    resp = client.get(CALLBACK)
+    assert resp.status_code == 200
+    assert "text/html" in resp.headers["content-type"]
+    assert seen == ["rt"]
+    assert "AB1234" in resp.text
+    assert "SECRET-ACCESS" not in resp.text
+
+
+def test_kite_callback_rejects_failed_login(make_client):
+    client = make_client(send_key=None)
+    assert client.get("/kite/callback?action=login&status=cancelled").status_code == 400
+    assert client.get("/kite/callback?status=success").status_code == 400
+
+
+def test_kite_callback_shows_exchange_errors(make_client):
+    from app.core.exceptions import AuthenticationError
+
+    class Failing(FakeKiteService):
+        async def generate_session(self, request_token):
+            raise AuthenticationError("Token is invalid or has expired.")
+
+    client = make_client(send_key=None)
+    client.app.dependency_overrides[get_kite_service] = lambda: Failing()
+    resp = client.get(CALLBACK)
+    assert resp.status_code == 401
+    assert "expired" in resp.text

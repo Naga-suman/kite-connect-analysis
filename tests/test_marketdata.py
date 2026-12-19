@@ -268,7 +268,7 @@ def test_supervisor_queues_history_and_the_evening_redownload(monkeypatch):
 
 @pytest.fixture()
 def client(monkeypatch) -> TestClient:
-    monkeypatch.setenv("API_AUTH_TOKEN", API_TOKEN)
+    monkeypatch.setenv("SERVICE_API_KEY", API_TOKEN)
     monkeypatch.setenv("KITE_API_KEY", "testkey")
     get_settings.cache_clear()
     with TestClient(create_app(), headers={"X-API-Key": API_TOKEN}) as c:

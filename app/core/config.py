@@ -8,10 +8,14 @@ cached for the lifetime of the process.
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# One .env for every service, in the folder that contains them all.
+SHARED_ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
 
 
 class Settings(BaseSettings):
@@ -22,7 +26,7 @@ class Settings(BaseSettings):
     """
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=SHARED_ENV_FILE,
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
@@ -34,7 +38,7 @@ class Settings(BaseSettings):
     debug: bool = Field(default=True)
     log_level: str = Field(default="INFO")
     api_v1_prefix: str = Field(default="/api/v1")
-    api_auth_token: str | None = Field(
+    service_api_key: str | None = Field(
         default=None,
         description=(
             "Shared secret required in the X-API-Key header on every /api/v1 route "

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Run Flyway against the database configured in .env.
+    Run Flyway against the database configured in the shared ..\.env.
 
 .DESCRIPTION
     Reads DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, DB_SSL_MODE and
@@ -20,7 +20,7 @@ param(
     [Parameter(Position = 0)]
     [ValidateSet('info', 'migrate', 'validate', 'repair', 'baseline')]
     [string]$Command = 'info',
-    [string]$EnvFile = (Join-Path $PSScriptRoot '..\.env')
+    [string]$EnvFile = (Join-Path $PSScriptRoot '..\..\.env')
 )
 
 $ErrorActionPreference = 'Stop'

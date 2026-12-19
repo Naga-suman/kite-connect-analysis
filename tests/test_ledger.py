@@ -135,7 +135,7 @@ def kite() -> FakeKite:
 
 @pytest.fixture
 def client(kite, monkeypatch) -> TestClient:
-    monkeypatch.setenv("API_AUTH_TOKEN", API_TOKEN)
+    monkeypatch.setenv("SERVICE_API_KEY", API_TOKEN)
     monkeypatch.setenv("KITE_API_SECRET", SECRET)
     get_settings.cache_clear()
     app = create_app()

@@ -117,6 +117,10 @@ class MarketDataSupervisor:
         self._history_date = None
         self._recheck.set()
 
+    def session_changed(self) -> None:
+        """A new Kite login: (re)connect the live feed now instead of on the next poll."""
+        self._recheck.set()
+
     async def _loop(self) -> None:
         while True:
             try:
