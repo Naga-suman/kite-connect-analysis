@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -135,7 +135,7 @@ class InstrumentService:
         limit: int = 50,
         offset: int = 0,
     ) -> list[Instrument]:
-        stmt = select(Instrument).order_by(Instrument.tradingsymbol).limit(limit).offset(offset)
+        stmt = select(Instrument).limit(limit).offset(offset)
         if query:
             text = query.strip().upper()
             stmt = stmt.where(
@@ -144,6 +144,15 @@ class InstrumentService:
                     func.upper(Instrument.name).contains(text),
                 )
             )
+            # Best matches first, for search-as-you-type: the exact symbol, then symbols
+            # starting with the text, then company names containing it; shorter first.
+            rank = case(
+                (Instrument.tradingsymbol == text, 0),
+                (Instrument.tradingsymbol.startswith(text), 1),
+                else_=2,
+            )
+            stmt = stmt.order_by(rank, func.length(Instrument.tradingsymbol))
+        stmt = stmt.order_by(Instrument.tradingsymbol)
         if exchange:
             stmt = stmt.where(Instrument.exchange == exchange.upper())
         if instrument_type:

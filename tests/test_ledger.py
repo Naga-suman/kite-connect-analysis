@@ -364,3 +364,30 @@ def test_instruments_missing_from_the_dump_are_deactivated(client, kite):
     assert [i["tradingsymbol"] for i in client.get("/api/v1/instruments").json()] == ["INFY"]
     everything = client.get("/api/v1/instruments?active_only=false").json()
     assert {i["tradingsymbol"]: i["is_active"] for i in everything} == {"INFY": True, "TCS": False}
+
+
+def test_instrument_search_puts_the_best_matches_first(client):
+    from app.db.models import Instrument
+    from app.db.session import get_sessionmaker
+
+    async def seed():
+        async with get_sessionmaker()() as session:
+            for token, symbol, name in [
+                (1, "INFIBEAM", "INFIBEAM AVENUES"),
+                (2, "INFY", "INFOSYS"),
+                (3, "ABCINFRA", "ABC INFY HOLDINGS"),
+                (4, "INFYBEES", "INFOSYS ETF"),
+            ]:
+                row = Instrument(instrument_token=token, tradingsymbol=symbol, name=name)
+                row.exchange = "NSE"
+                session.add(row)
+            await session.commit()
+
+    import asyncio
+
+    asyncio.run(seed())
+    found = client.get("/api/v1/instruments?q=infy").json()
+    # exact symbol, then symbols starting with it (shorter first), then name matches
+    assert [i["tradingsymbol"] for i in found] == ["INFY", "INFYBEES", "ABCINFRA"]
+    found = client.get("/api/v1/instruments?q=INF").json()
+    assert [i["tradingsymbol"] for i in found] == ["INFY", "INFIBEAM", "INFYBEES", "ABCINFRA"]
