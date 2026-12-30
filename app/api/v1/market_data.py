@@ -182,11 +182,17 @@ async def get_backfill(
     job = await queue.get(job_id)
     if job is None:
         raise NotFoundError(f"Backfill job {job_id} not found.")
+    # End the read transaction before every sleep: the connection goes back to the pool
+    # while this request waits. Otherwise each waiting caller holds one for up to `wait`
+    # seconds, and a breadth check that waits on ~50 jobs at once empties the pool.
+    # (The sessionmaker uses expire_on_commit=False, so `job` keeps its values.)
+    await session.commit()
     loop = asyncio.get_running_loop()
     deadline = loop.time() + wait
     while job.status not in TERMINAL_STATUSES and loop.time() < deadline:
         await asyncio.sleep(min(1.0, max(deadline - loop.time(), 0)))
         await session.refresh(job)
+        await session.commit()
     return job
 
 

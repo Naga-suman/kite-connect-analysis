@@ -332,3 +332,42 @@ def test_backfill_job_and_stored_candles(client):
     cov = client.get("/api/v1/market-data/coverage/408065").json()
     assert {c["interval"] for c in cov} == {"minute", "day"}
     assert client.get("/api/v1/market-data/feed").json()["enabled"] is False
+
+
+
+def test_waiting_for_a_backfill_job_holds_no_transaction_while_it_sleeps(client, monkeypatch):
+    """`?wait=` must not keep a pooled connection while it waits (a breadth check waits on
+    ~50 jobs at once), and must still see the job finish."""
+    from app.api.v1 import market_data
+    from app.db.session import get_db_session
+
+    _add_instrument()
+    body = {"symbol": "INFY", "interval": "day", "from_date": "2026-12-01", "to_date": "2026-12-05"}
+    job = client.post("/api/v1/market-data/backfill", json=body).json()
+
+    sessions = []
+
+    async def tracked_session():
+        async for session in get_db_session():
+            sessions.append(session)
+            yield session
+
+    client.app.dependency_overrides[get_db_session] = tracked_session
+    in_transaction_while_sleeping: list[bool] = []
+    real_sleep = asyncio.sleep
+
+    async def watching_sleep(delay):
+        in_transaction_while_sleeping.append(sessions[-1].in_transaction())
+        if len(in_transaction_while_sleeping) == 2:  # another session finishes the job meanwhile
+            async with get_sessionmaker()() as other:
+                (await other.get(BackfillJob, job["id"])).status = "DONE"
+                await other.commit()
+        await real_sleep(0)
+
+    monkeypatch.setattr(market_data.asyncio, "sleep", watching_sleep)
+    try:
+        got = client.get(f"/api/v1/market-data/backfill/{job['id']}", params={"wait": 30}).json()
+    finally:
+        client.app.dependency_overrides.pop(get_db_session, None)
+    assert got["status"] == "DONE"
+    assert in_transaction_while_sleeping == [False, False]
