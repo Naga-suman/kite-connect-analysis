@@ -16,7 +16,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime, time, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.exceptions import AuthenticationError, ConfigurationError, KiteServiceError
@@ -68,6 +68,15 @@ class BackfillQueue:
         if to_date < from_date:
             raise ValueError("to_date is before from_date")
 
+        # Callers often ask for several ranges of one instrument at once. Without this
+        # lock each request checks for a covering job before the others have saved
+        # theirs, and overlapping duplicates pile up in the queue. Held until commit.
+        if self.session.get_bind().dialect.name == "postgresql":
+            key = f"backfill_jobs:{instrument_token}:{interval}"
+            await self.session.execute(
+                select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0)))
+            )
+
         conditions = [
             BackfillJob.instrument_token == instrument_token,
             BackfillJob.interval == interval,
@@ -83,7 +92,7 @@ class BackfillQueue:
         if existing is not None:
             if existing.status == PENDING and existing.priority < priority:
                 existing.priority = priority
-                await self.session.commit()
+            await self.session.commit()  # also releases the lock
             return existing
 
         job = BackfillJob(
