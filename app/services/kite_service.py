@@ -14,7 +14,7 @@ from datetime import date, datetime
 from typing import Any
 
 from kiteconnect import KiteConnect
-from kiteconnect.exceptions import KiteException
+from kiteconnect.exceptions import KiteException, TokenException
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import (
@@ -38,6 +38,7 @@ from app.core.schemas import (
     Position,
     SessionResponse,
 )
+from app.services.session_store import SessionStore
 
 logger = get_logger(__name__)
 
@@ -132,7 +133,9 @@ class KiteService:
         if cls._instance is None:
             async with cls._lock:
                 if cls._instance is None:
-                    cls._instance = cls()
+                    instance = cls()
+                    await instance.restore_session()
+                    cls._instance = instance
         return cls._instance
 
     @classmethod
@@ -146,7 +149,7 @@ class KiteService:
 
     @property
     def access_token(self) -> str | None:
-        """The access token currently in use (from env or the login flow)."""
+        """The access token currently in use (from the login flow, a saved login, or env)."""
         return self._access_token
 
     @property
@@ -177,6 +180,16 @@ class KiteService:
             await limiter.acquire()
         try:
             return await asyncio.to_thread(func, *args, **kwargs)
+        except TokenException as exc:
+            # Expired (06:00 IST) or revoked: forget it, so callers see "not logged in"
+            # (and the UI asks to connect Kite) instead of failing on every call.
+            if self._access_token is not None:
+                logger.warning("Kite rejected the access token (%s); log in again.", exc)
+                self._access_token = None
+                await self._forget_saved_session()
+            raise AuthenticationError(
+                f"Kite session is no longer valid: {exc}. Log in again."
+            ) from exc
         except KiteException as exc:
             name = getattr(func, "__name__", "kite call")
             raise KiteServiceError(f"{name} failed: {exc}") from exc
@@ -184,6 +197,46 @@ class KiteService:
     # ------------------------------------------------------------------ #
     # Authentication
     # ------------------------------------------------------------------ #
+
+    def _session_store(self) -> SessionStore | None:
+        if not self._settings.kite_api_secret:
+            return None  # no key to encrypt with: the session lasts until the next restart
+        from app.db.session import get_sessionmaker
+
+        return SessionStore(get_sessionmaker(), self._settings.kite_api_secret)
+
+    async def restore_session(self) -> bool:
+        """Use the token saved by the last login, if it is still valid. Returns True if restored.
+
+        A saved login wins over ``KITE_ACCESS_TOKEN``, which is usually older.
+        """
+        store = self._session_store()
+        if store is None:
+            return False
+        try:
+            saved = await store.load()
+        except Exception:  # the service still starts; the user can log in again
+            logger.exception("Could not read the saved Kite session.")
+            return False
+        if saved is None:
+            return False
+        self._access_token = saved.access_token
+        self._kite.set_access_token(saved.access_token)
+        logger.info(
+            "Kite session restored for user_id=%s (logged in %s).",
+            saved.user_id,
+            saved.login_time.isoformat(),
+        )
+        return True
+
+    async def _forget_saved_session(self) -> None:
+        store = self._session_store()
+        if store is None:
+            return
+        try:
+            await store.clear()
+        except Exception:
+            logger.exception("Could not delete the saved Kite session.")
 
     def get_login_url(self) -> str:
         """Return the Kite Connect login URL for the configured API key."""
@@ -215,6 +268,11 @@ class KiteService:
         self._access_token = data["access_token"]
         self._kite.set_access_token(self._access_token)
         logger.info("Kite session established for user_id=%s", data.get("user_id"))
+        if store := self._session_store():
+            try:
+                await store.save(self._access_token, data.get("user_id"))
+            except Exception:  # logged in either way; only a restart would lose it
+                logger.exception("Could not save the Kite session; it will not survive a restart.")
 
         return SessionResponse(
             user_id=data["user_id"],
@@ -231,6 +289,7 @@ class KiteService:
         """
         result = await self._execute(self._general_limiter, self._kite.invalidate_access_token)
         self._access_token = None
+        await self._forget_saved_session()
         logger.info("Kite session invalidated (logout).")
         return bool(result)
 

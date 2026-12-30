@@ -11,6 +11,7 @@ Table overview
                    order, as calculated by Kite's contract-note API.
 ``order_pnl``      Realised profit or loss per filled order (FIFO matching),
                    with the charges of both legs taken off.
+``kite_sessions``  The Kite login (encrypted access token), kept across restarts.
 """
 
 from __future__ import annotations
@@ -367,3 +368,23 @@ class BackfillJob(TimestampMixin, Base):
     error: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime | None] = mapped_column(Timestamp)
     finished_at: Mapped[datetime | None] = mapped_column(Timestamp)
+
+
+# --------------------------------------------------------------------------- #
+# Kite login
+# --------------------------------------------------------------------------- #
+
+
+class KiteSession(TimestampMixin, Base):
+    """The access token from the last Kite login, so a restart keeps the session.
+
+    At most one row (``id`` = 1). The token is encrypted with a key derived from
+    ``KITE_API_SECRET`` (see :mod:`app.services.session_store`).
+    """
+
+    __tablename__ = "kite_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    user_id: Mapped[str | None] = mapped_column(String(32))
+    access_token_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    login_time: Mapped[datetime] = mapped_column(Timestamp, nullable=False)

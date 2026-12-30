@@ -12,6 +12,7 @@ from sqlalchemy import create_engine
 from app.core.config import Settings, get_settings
 from app.db import Base
 from app.db.session import reset_engine
+from app.services.kite_service import KiteService
 
 
 @pytest.fixture(autouse=True)
@@ -35,6 +36,8 @@ def test_database(tmp_path, monkeypatch):
     monkeypatch.setenv("MARKET_DATA_ENABLED", "false")
     get_settings.cache_clear()
     reset_engine()
+    KiteService.reset()
     yield path
+    KiteService.reset()
     reset_engine()
     get_settings.cache_clear()
