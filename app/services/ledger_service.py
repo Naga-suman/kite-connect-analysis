@@ -219,6 +219,13 @@ class LedgerService:
 
     async def mark_placed(self, row: Order, order_id: str) -> None:
         """Kite accepted the order."""
+        try:
+            await self.session.refresh(row, ["order_id", "status"])
+        except DB_ERRORS as exc:
+            await self.session.rollback()
+            raise DatabaseError(f"Could not save to the database: {exc}") from exc
+        if row.order_id is not None:
+            return  # a sync or postback already stored a newer state
         row.order_id = order_id
         row.status = "PLACED"
         self.session.add(
@@ -381,17 +388,22 @@ class LedgerService:
     # Sync and postback
     # ------------------------------------------------------------------ #
 
-    async def sync(self) -> SyncSummary:
-        """Pull today's order book and trade book from Kite into the ledger."""
+    async def sync(self, *, full: bool = True) -> SyncSummary:
+        """Pull today's order book and trade book from Kite into the ledger.
+
+        ``full=False`` re-matches P&L only for positions that changed, for the
+        frequent background syncs.
+        """
         if self.kite is None:
             raise AuthenticationError("Kite is not available for a sync.")
-        orders = await self.kite.get_orders()
-        trades = await self.kite.get_trades()
-
-        summary = SyncSummary(orders_seen=len(orders))
         async with _write_lock:
+            # Read inside the lock, so an older order book never overwrites a newer one.
+            orders = await self.kite.get_orders()
+            trades = await self.kite.get_trades()
+            summary = SyncSummary(orders_seen=len(orders))
             try:
                 touched: list[Order] = []
+                changed_ids: set[int] = set()
                 for data in orders:
                     if not data.get("order_id"):
                         continue
@@ -399,6 +411,8 @@ class LedgerService:
                     summary.orders_created += int(created)
                     summary.orders_updated += int(changed and not created)
                     touched.append(row)
+                    if created or changed:
+                        changed_ids.add(row.id)
                 for data in trades:
                     summary.trades_saved += int(await self.upsert_trade(data))
                 await self.session.flush()
@@ -407,9 +421,16 @@ class LedgerService:
                 raise DatabaseError(f"Sync could not be saved: {exc}") from exc
             await self._commit()
 
-            summary.charges_calculated = await self._calculate_charges(touched, summary.warnings)
+            seen = {o.id for o in touched}
+            touched += [o for o in await self._missing_charges() if o.id not in seen]
+            charged = await self._calculate_charges(touched, summary.warnings)
+            summary.charges_calculated = len(charged)
             summary.positions_repriced = await self.recompute_pnl(
-                {(o.exchange, o.tradingsymbol, o.product) for o in touched if o.filled_quantity}
+                {
+                    (o.exchange, o.tradingsymbol, o.product)
+                    for o in touched
+                    if o.filled_quantity and (full or o.id in changed_ids or o.id in charged)
+                }
             )
         return summary
 
@@ -434,13 +455,31 @@ class LedgerService:
     # Charges
     # ------------------------------------------------------------------ #
 
-    async def _calculate_charges(self, rows: Iterable[Order], warnings: list[str]) -> int:
-        """Fetch charges for finished, filled orders that don't have them yet."""
+    async def _missing_charges(self) -> list[Order]:
+        """Finished orders, of any day, whose charges could not be fetched at the time."""
+        result = await self.session.execute(
+            select(Order)
+            .where(
+                Order.status.in_(TERMINAL_STATUSES),
+                Order.filled_quantity > 0,
+                Order.average_price.is_not(None),
+                ~Order.charges.has(),
+            )
+            .order_by(Order.id.desc())
+            .limit(100)
+        )
+        return list(result.scalars())
+
+    async def _calculate_charges(self, rows: Iterable[Order], warnings: list[str]) -> set[int]:
+        """Fetch charges for finished, filled orders that don't have them yet.
+
+        Returns the ledger ids of the orders whose charges were saved.
+        """
         if self.kite is None:
-            return 0
+            return set()
         ids = [r.id for r in rows if r.status in TERMINAL_STATUSES and r.filled_quantity > 0]
         if not ids:
-            return 0
+            return set()
         result = await self.session.execute(
             select(Order).options(selectinload(Order.charges)).where(Order.id.in_(ids))
         )
@@ -450,7 +489,7 @@ class LedgerService:
             if o.average_price and (o.charges is None or o.charges.quantity != o.filled_quantity)
         ]
         if not due:
-            return 0
+            return set()
 
         params = [
             {
@@ -470,12 +509,12 @@ class LedgerService:
             response = await self.kite.get_order_charges(params)
         except Exception as exc:  # noqa: BLE001 - charges are retried on the next sync
             warnings.append(f"Charges not calculated yet: {exc}")
-            return 0
+            return set()
         if not isinstance(response, list) or len(response) != len(due):
             warnings.append("Kite returned an unexpected charges response; will retry.")
-            return 0
+            return set()
 
-        saved = 0
+        saved: set[int] = set()
         for order, item in zip(due, response, strict=True):
             charges = (item or {}).get("charges") or {}
             total = to_decimal(charges.get("total"))
@@ -504,7 +543,7 @@ class LedgerService:
             else:
                 for name, value in values.items():
                     setattr(order.charges, name, value)
-            saved += 1
+            saved.add(order.id)
         await self._commit()
         return saved
 
@@ -581,6 +620,8 @@ class LedgerService:
         self,
         *,
         trade_date: date | None = None,
+        from_date: date | None = None,
+        to_date: date | None = None,
         tradingsymbol: str | None = None,
         status: str | None = None,
         source: str | None = None,
@@ -594,10 +635,12 @@ class LedgerService:
             .limit(limit)
             .offset(offset)
         )
-        if trade_date is not None:
-            start, end = ist_day_bounds(trade_date)
-            when = func.coalesce(Order.order_timestamp, Order.created_at)
-            query = query.where(when >= start, when < end)
+        when = func.coalesce(Order.order_timestamp, Order.created_at)
+        first, last = trade_date or from_date, trade_date or to_date
+        if first is not None:
+            query = query.where(when >= ist_day_bounds(first)[0])
+        if last is not None:
+            query = query.where(when < ist_day_bounds(last)[1])
         if tradingsymbol:
             query = query.where(Order.tradingsymbol == tradingsymbol.upper())
         if status:
@@ -606,6 +649,43 @@ class LedgerService:
             query = query.where(Order.source == source)
         result = await self.session.execute(query)
         return list(result.scalars())
+
+    async def open_quantities(self) -> dict[int, int]:
+        """Quantity of each order that is still held, by ledger id.
+
+        Positions close oldest first, so what is still open belongs to the
+        newest orders that opened it.
+        """
+        still_open = func.sum(OrderPnl.opened_quantity - OrderPnl.closed_quantity)
+        positions = await self.session.execute(
+            select(OrderPnl.exchange, OrderPnl.tradingsymbol, OrderPnl.product, still_open)
+            .group_by(OrderPnl.exchange, OrderPnl.tradingsymbol, OrderPnl.product)
+            .having(still_open > 0)
+        )
+        held: dict[int, int] = {}
+        when = func.coalesce(Order.exchange_timestamp, Order.order_timestamp, Order.created_at)
+        for exchange, symbol, product, quantity in positions.all():
+            openers = await self.session.execute(
+                select(OrderPnl.order_ref, OrderPnl.opened_quantity)
+                .join(Order, Order.id == OrderPnl.order_ref)
+                .where(
+                    _key_filter(
+                        (exchange, symbol, product),
+                        OrderPnl.exchange,
+                        OrderPnl.tradingsymbol,
+                        OrderPnl.product,
+                    ),
+                    OrderPnl.opened_quantity > 0,
+                )
+                .order_by(when.desc(), Order.id.desc())
+            )
+            remaining = int(quantity)
+            for ref, opened in openers.all():
+                if remaining <= 0:
+                    break
+                held[ref] = min(remaining, opened)
+                remaining -= held[ref]
+        return held
 
     async def get_order(self, ref: int) -> tuple[Order, list[Trade]]:
         result = await self.session.execute(

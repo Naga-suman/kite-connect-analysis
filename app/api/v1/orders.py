@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 
 from app.api.deps import get_kite_service, get_ledger_service
 from app.core.exceptions import DatabaseError, TradingBotError
@@ -23,6 +23,13 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/orders", tags=["orders"])
 
 
+def _track_soon(request: Request) -> None:
+    """Ask the background tracker to fetch this order's new state from Kite."""
+    tracker = getattr(request.app.state, "order_tracker", None)
+    if tracker is not None:
+        tracker.order_changed()
+
+
 @router.post(
     "/place",
     response_model=PlaceOrderResponse,
@@ -31,6 +38,7 @@ router = APIRouter(prefix="/orders", tags=["orders"])
 )
 async def place_order(
     order: PlaceOrderRequest,
+    request: Request,
     kite: KiteService = Depends(get_kite_service),
     ledger: LedgerService = Depends(get_ledger_service),
 ) -> PlaceOrderResponse:
@@ -38,9 +46,10 @@ async def place_order(
 
     The order is written to the ledger *before* it is sent; if that write
     fails, nothing is sent to Kite (503). Its status is then kept up to
-    date by ``POST /ledger/sync`` or Kite's postback.
+    date by the order tracker, ``POST /ledger/sync`` or Kite's postback.
     """
     row, to_send = await ledger.record_attempt(order)
+    ledger_id = row.id  # readable even after a failed write expires the row
     try:
         order_id = await kite.place_order(to_send)
     except TradingBotError as exc:
@@ -49,6 +58,7 @@ async def place_order(
     except Exception as exc:
         # Timeout / connection loss: Kite may or may not have the order.
         await ledger.mark_failed(row, f"{type(exc).__name__}: {exc}", unknown=True)
+        _track_soon(request)
         raise
 
     try:
@@ -57,8 +67,9 @@ async def place_order(
         # The order IS live at the broker: never fail the request now, or a
         # retry would place it twice. The next sync links it by its tag.
         logger.critical(
-            "Order %s placed but not saved (ledger id %s); run /ledger/sync.", order_id, row.id
+            "Order %s placed but not saved (ledger id %s); run /ledger/sync.", order_id, ledger_id
         )
+    _track_soon(request)
     return PlaceOrderResponse(order_id=order_id)
 
 
@@ -67,6 +78,7 @@ async def modify_order(
     variety: OrderVariety,
     order_id: str,
     changes: ModifyOrderRequest,
+    request: Request,
     kite: KiteService = Depends(get_kite_service),
     ledger: LedgerService = Depends(get_ledger_service),
 ) -> PlaceOrderResponse:
@@ -74,6 +86,7 @@ async def modify_order(
     payload = changes.model_dump(mode="json", exclude_none=True)
     new_id = await kite.modify_order(variety.value, order_id, payload)
     await _log_request(ledger, order_id, "modify", payload)
+    _track_soon(request)
     return PlaceOrderResponse(order_id=new_id)
 
 
@@ -81,6 +94,7 @@ async def modify_order(
 async def cancel_order(
     variety: OrderVariety,
     order_id: str,
+    request: Request,
     parent_order_id: str | None = None,
     kite: KiteService = Depends(get_kite_service),
     ledger: LedgerService = Depends(get_ledger_service),
@@ -88,6 +102,7 @@ async def cancel_order(
     """Cancel an open / pending order."""
     cancelled = await kite.cancel_order(variety.value, order_id, parent_order_id)
     await _log_request(ledger, order_id, "cancel", {"parent_order_id": parent_order_id})
+    _track_soon(request)
     return PlaceOrderResponse(order_id=cancelled)
 
 

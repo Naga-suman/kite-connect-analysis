@@ -22,6 +22,7 @@ from app.core.exceptions import ConfigurationError, TradingBotError
 from app.core.logging import configure_logging, get_logger
 from app.db.session import dispose_engine, get_sessionmaker
 from app.marketdata.supervisor import MarketDataSupervisor
+from app.services.order_tracker import OrderTracker
 
 logger = get_logger(__name__)
 
@@ -40,9 +41,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         else:
             supervisor.start()
     app.state.market_data = supervisor
+    tracker = None
+    if settings.order_tracking_enabled:
+        try:
+            tracker = OrderTracker(settings, get_sessionmaker())
+        except ConfigurationError as exc:
+            logger.warning("Order tracking disabled: %s", exc.message)
+        else:
+            tracker.start()
+    app.state.order_tracker = tracker
     try:
         yield
     finally:
+        if tracker is not None:
+            await tracker.stop()
         if supervisor is not None:
             await supervisor.stop()
         await dispose_engine()

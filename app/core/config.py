@@ -116,6 +116,15 @@ class Settings(BaseSettings):
         description="Wait this long after a minute ends for late ticks before closing its candle.",
     )
 
+    # --- Order tracking ---
+    order_tracking_enabled: bool = Field(
+        default=True,
+        description="Copy Kite's order and trade books into the ledger in the background.",
+    )
+    order_sync_seconds: float = Field(
+        default=30.0, ge=5, le=3600, description="Time between those syncs around market hours."
+    )
+
     # --- Rate limits (requests per second) ---
     # Mirrors Zerodha's documented per-endpoint quotas.
     historical_rate_limit: int = Field(default=3, ge=1)

@@ -471,6 +471,51 @@ class LedgerOrderOut(BaseModel):
     pnl: OrderPnlOut | None = None
 
 
+class BookOrderOut(LedgerOrderOut):
+    """A ledger order plus what its still-open part is worth now."""
+
+    open_quantity: int = Field(default=0, description="Part of this order that is still held.")
+    last_price: float | None = None
+    unrealised_pnl: float | None = Field(
+        default=None, description="Live P&L of the open part, before charges."
+    )
+    exit_missing: bool = Field(
+        default=False,
+        description="Intraday order of an earlier day with no recorded exit (tracking was down).",
+    )
+
+
+class BookSummary(BaseModel):
+    """Totals over every order in the response."""
+
+    orders: int
+    completed: int
+    failed: int = Field(description="Rejected by Kite or the exchange, or never accepted.")
+    winners: int
+    losers: int
+    gross_pnl: float
+    charges_on_closed: float
+    net_pnl: float = Field(description="Realised, after the charges of both legs.")
+    unrealised_pnl: float | None = Field(description="None when a live price is missing.")
+    charges_paid: float = Field(description="Own charges of every order listed.")
+
+
+class TrackingStatus(BaseModel):
+    enabled: bool
+    last_sync_at: datetime | None = None
+    error: str | None = None
+
+
+class OrderBookOut(BaseModel):
+    from_date: date
+    to_date: date
+    truncated: bool = Field(description="More orders matched than were returned.")
+    price_error: str | None = None
+    tracking: TrackingStatus
+    summary: BookSummary
+    orders: list[BookOrderOut]
+
+
 class LedgerOrderDetail(LedgerOrderOut):
     """Everything known about one order."""
 

@@ -34,6 +34,7 @@ def test_database(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{path}")
     # No background backfills or live feed while tests run.
     monkeypatch.setenv("MARKET_DATA_ENABLED", "false")
+    monkeypatch.setenv("ORDER_TRACKING_ENABLED", "false")
     get_settings.cache_clear()
     reset_engine()
     KiteService.reset()

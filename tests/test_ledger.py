@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_kite_service
 from app.core.config import get_settings
 from app.core.exceptions import KiteServiceError
+from app.db.session import get_sessionmaker
 from app.main import create_app
+from app.marketdata.calendar import now_ist
 from app.services.ledger_service import postback_checksum
+from app.services.order_tracker import OrderTracker
 
 API_TOKEN = "test-api-token"
 SECRET = "kite-secret"
@@ -92,6 +99,12 @@ class FakeKite:
             }
             for p in params
         ]
+
+    is_authenticated = True
+    ltp: dict[str, float] = {}
+
+    async def get_ltp(self, instruments):
+        return {i: {"last_price": self.ltp[i]} for i in instruments if i in self.ltp}
 
     async def get_instruments(self, exchange=None):
         return self.instrument_dump
@@ -391,3 +404,150 @@ def test_instrument_search_puts_the_best_matches_first(client):
     assert [i["tradingsymbol"] for i in found] == ["INFY", "INFYBEES", "ABCINFRA"]
     found = client.get("/api/v1/instruments?q=INF").json()
     assert [i["tradingsymbol"] for i in found] == ["INFY", "INFIBEAM", "INFYBEES", "ABCINFRA"]
+
+
+# --------------------------------------------------------------------------- #
+# Order book screen and background tracking
+# --------------------------------------------------------------------------- #
+
+BOOK = "/api/v1/ledger/book?from_date=2026-12-10&to_date=2026-12-10"
+
+
+def test_book_shows_realised_and_live_pnl(client, kite):
+    bought = kite_order("B1", "BUY", 100, minute=0)
+    more = kite_order("B2", "BUY", 110, minute=1)
+    sold = kite_order("S1", "SELL", 120, minute=2, qty=15)
+    kite.orders = [{**o, "product": "CNC"} for o in (bought, more, sold)]
+    kite.ltp = {"NSE:INFY": 130.0}
+    client.post("/api/v1/ledger/sync")
+
+    book = client.get(BOOK).json()
+    rows = {r["order_id"]: r for r in book["orders"]}
+    # FIFO: the sell took all of B1 and half of B2.
+    assert rows["B1"]["open_quantity"] == 0 and rows["B1"]["unrealised_pnl"] is None
+    assert rows["B2"]["open_quantity"] == 5 and rows["B2"]["unrealised_pnl"] == 100
+    assert rows["S1"]["pnl"]["gross_pnl"] == 250
+    summary = book["summary"]
+    assert (summary["orders"], summary["completed"], summary["winners"]) == (3, 3, 1)
+    assert summary["net_pnl"] == rows["S1"]["pnl"]["net_pnl"]
+    assert summary["unrealised_pnl"] == 100
+    assert summary["charges_paid"] == 65
+    assert book["tracking"]["enabled"] is False
+
+
+def test_book_without_live_price_says_unknown_not_zero(client, kite):
+    kite.orders = [{**kite_order("B1", "BUY", 100), "product": "CNC"}]
+    client.post("/api/v1/ledger/sync")
+
+    async def down(_):
+        raise KiteServiceError("ltp failed")
+
+    kite.get_ltp = down
+    book = client.get(BOOK).json()
+    assert book["price_error"] == "ltp failed"
+    assert book["orders"][0]["open_quantity"] == 10
+    assert book["summary"]["unrealised_pnl"] is None
+
+
+def test_old_intraday_order_without_exit_is_flagged(client, kite):
+    kite.orders = [kite_order("B1", "BUY", 100)]  # MIS, 10 December
+    kite.ltp = {"NSE:INFY": 130.0}
+    client.post("/api/v1/ledger/sync")
+    (row,) = client.get(BOOK).json()["orders"]
+    # Only a past date makes it "missing"; the fixed test date may still lie ahead.
+    past = now_ist().date() > datetime(2026, 12, 10).date()
+    assert row["exit_missing"] is past
+    assert (row["unrealised_pnl"] is None) is past
+
+
+def test_book_rejects_a_reversed_range(client):
+    resp = client.get("/api/v1/ledger/book?from_date=2026-12-11&to_date=2026-12-10")
+    assert resp.status_code >= 400
+
+
+def test_charges_missed_on_an_earlier_day_are_retried(client, kite):
+    real = kite.get_order_charges
+
+    async def down(_):
+        raise KiteServiceError("charges down")
+
+    kite.orders = [kite_order("B1", "BUY", 100), kite_order("S1", "SELL", 110, minute=5)]
+    kite.get_order_charges = down
+    assert client.post("/api/v1/ledger/sync").json()["warnings"]
+    kite.orders = []  # the next day Kite no longer lists them
+    kite.get_order_charges = real
+    assert client.post("/api/v1/ledger/sync").json()["charges_calculated"] == 2
+    rows = {r["order_id"]: r for r in client.get("/api/v1/ledger/orders").json()}
+    assert rows["S1"]["pnl"]["net_pnl"] == 55 and rows["S1"]["pnl"]["charges_complete"]
+
+
+def tracker_for(kite) -> OrderTracker:
+    async def get_kite():
+        return kite
+
+    return OrderTracker(get_settings(), get_sessionmaker(), get_kite)
+
+
+def test_tracker_records_orders_by_itself(client, kite):
+    kite.orders = [kite_order("B1", "BUY", 100), kite_order("S1", "SELL", 110, minute=5)]
+
+    async def run():
+        tracker = tracker_for(kite)
+        await tracker.tick()
+        await tracker.tick()  # nothing changed: harmless
+        return tracker
+
+    tracker = asyncio.run(run())
+    assert tracker.last_error is None and tracker.last_sync_at is not None
+    rows = {r["order_id"]: r for r in client.get("/api/v1/ledger/orders").json()}
+    assert rows["S1"]["pnl"]["net_pnl"] == 55
+    assert kite.charge_calls == 1
+
+
+def test_tracker_reports_a_missing_login_then_recovers(client, kite):
+    kite.is_authenticated = False
+    kite.orders = [kite_order("B1", "BUY", 100)]
+
+    async def run():
+        tracker = tracker_for(kite)
+        await tracker.tick()
+        assert "not connected" in tracker.last_error
+        kite.is_authenticated = True
+        await tracker.tick()
+        assert tracker.last_error is None
+
+    asyncio.run(run())
+    assert len(client.get("/api/v1/ledger/orders").json()) == 1
+
+
+def test_sending_an_order_wakes_the_tracker(client, kite):
+    woken = []
+    client.app.state.order_tracker = SimpleNamespace(order_changed=lambda: woken.append(1))
+    client.post("/api/v1/orders/place", json=ORDER)
+    client.delete("/api/v1/orders/regular/ORDER123")
+    assert len(woken) == 2
+
+
+def test_a_sync_that_wins_the_race_is_not_overwritten(client, kite):
+    """The order fills and is synced before our own 'placed' write lands."""
+    place = kite.place_order
+
+    async def place_then_sync(order):
+        order_id = await place(order)
+        kite.orders = [kite_order(order_id, "BUY", 1500, tag=order.tag)]
+        await tracker_for(kite).tick()
+        return order_id
+
+    kite.place_order = place_then_sync
+    assert client.post("/api/v1/orders/place", json=ORDER).status_code == 201
+    (row,) = client.get("/api/v1/ledger/orders").json()
+    assert row["status"] == "COMPLETE"
+
+
+def test_live_order_is_reported_placed_even_if_saving_it_fails(client, kite, monkeypatch):
+    async def broken(self, *_args, **_kwargs):
+        raise SQLAlchemyError("connection lost")
+
+    monkeypatch.setattr(AsyncSession, "refresh", broken)
+    resp = client.post("/api/v1/orders/place", json=ORDER)
+    assert resp.status_code == 201 and resp.json()["order_id"] == "ORDER123"

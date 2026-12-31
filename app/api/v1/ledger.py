@@ -4,19 +4,30 @@ from __future__ import annotations
 
 from datetime import date
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 
 from app.api.deps import get_ledger_service
 from app.core.exceptions import AnalysisError
+from app.core.logging import get_logger
 from app.core.schemas import (
+    BookOrderOut,
+    BookSummary,
     LedgerOrderDetail,
     LedgerOrderOut,
+    OrderBookOut,
     PnlLine,
     PnlReport,
     SyncSummaryOut,
+    TrackingStatus,
     TradeOut,
 )
+from app.marketdata.calendar import as_ist, now_ist
 from app.services.ledger_service import LedgerService
+
+logger = get_logger(__name__)
+
+#: Most orders one ``/ledger/book`` response holds.
+BOOK_LIMIT = 2000
 
 router = APIRouter(prefix="/ledger", tags=["ledger"])
 
@@ -53,6 +64,88 @@ async def list_ledger_orders(
         offset=offset,
     )
     return [LedgerOrderOut.model_validate(r) for r in rows]
+
+
+@router.get("/book", response_model=OrderBookOut, summary="Orders with realised and live P&L")
+async def order_book(
+    request: Request,
+    from_date: date | None = Query(default=None, description="First IST day; default today."),
+    to_date: date | None = Query(default=None, description="Last IST day; default today."),
+    symbol: str | None = Query(default=None, description="Only this trading symbol."),
+    status: str | None = Query(default=None, description="e.g. COMPLETE, REJECTED, FAILED."),
+    ledger: LedgerService = Depends(get_ledger_service),
+) -> OrderBookOut:
+    """Every order in the range, newest first, with its P&L: realised on orders
+    that closed a position, live on orders whose shares are still held."""
+    today = now_ist().date()
+    first, last = from_date or to_date or today, to_date or today
+    if first > last:
+        raise AnalysisError("from_date must be on or before to_date.")
+    rows = await ledger.list_orders(
+        from_date=first, to_date=last, tradingsymbol=symbol, status=status, limit=BOOK_LIMIT + 1
+    )
+    truncated = len(rows) > BOOK_LIMIT
+    held = await ledger.open_quantities()
+    orders = []
+    for row in rows[:BOOK_LIMIT]:
+        order = BookOrderOut.model_validate(row)
+        order.open_quantity = held.get(row.id, 0)
+        placed = as_ist(order.order_timestamp or order.created_at).date()
+        order.exit_missing = bool(order.open_quantity and order.product == "MIS" and placed < today)
+        orders.append(order)
+
+    price_error = await _add_live_pnl([o for o in orders if o.open_quantity], ledger)
+    closed = [o.pnl for o in orders if o.pnl and o.pnl.closed_quantity]
+    live = [o.unrealised_pnl for o in orders if o.open_quantity and not o.exit_missing]
+    tracker = getattr(request.app.state, "order_tracker", None)
+    return OrderBookOut(
+        from_date=first,
+        to_date=last,
+        truncated=truncated,
+        price_error=price_error,
+        tracking=TrackingStatus(
+            enabled=tracker is not None,
+            last_sync_at=tracker.last_sync_at if tracker else None,
+            error=tracker.last_error if tracker else None,
+        ),
+        summary=BookSummary(
+            orders=len(orders),
+            completed=sum(o.status == "COMPLETE" for o in orders),
+            failed=sum(o.status in ("REJECTED", "FAILED") for o in orders),
+            winners=sum(p.net_pnl > 0 for p in closed),
+            losers=sum(p.net_pnl < 0 for p in closed),
+            gross_pnl=round(sum(p.gross_pnl for p in closed), 4),
+            charges_on_closed=round(sum(p.charges for p in closed), 4),
+            net_pnl=round(sum(p.net_pnl for p in closed), 4),
+            unrealised_pnl=None if None in live else round(sum(live), 4),
+            charges_paid=round(sum(o.charges.total for o in orders if o.charges), 4),
+        ),
+        orders=orders,
+    )
+
+
+async def _add_live_pnl(orders: list[BookOrderOut], ledger: LedgerService) -> str | None:
+    """Price the open orders. Returns why prices are missing, if they are."""
+    orders = [o for o in orders if not o.exit_missing and o.average_price is not None]
+    if not orders:
+        return None
+    try:
+        quotes = await ledger.kite.get_ltp(
+            sorted({f"{o.exchange}:{o.tradingsymbol}" for o in orders})
+        )
+    except Exception as exc:  # noqa: BLE001 - the stored orders are still worth showing
+        logger.warning("No live prices for the order book: %s", exc)
+        return str(getattr(exc, "message", None) or exc or type(exc).__name__)
+    for o in orders:
+        price = (quotes.get(f"{o.exchange}:{o.tradingsymbol}") or {}).get("last_price")
+        if price is None:
+            continue
+        move = price - o.average_price
+        o.last_price = price
+        o.unrealised_pnl = round(
+            (move if o.transaction_type == "BUY" else -move) * o.open_quantity, 4
+        )
+    return None
 
 
 @router.get("/orders/{ledger_id}", response_model=LedgerOrderDetail, summary="Order detail")

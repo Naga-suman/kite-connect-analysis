@@ -579,8 +579,11 @@ Money is `NUMERIC(18,4)` (exact, never floating point). Times are
    with the reason. The connection dies mid-request → `UNKNOWN`: Kite may have
    the order; the next sync finds it by its tag and fills the row in.
 3. Status updates arrive two ways:
-   - `POST /api/v1/ledger/sync` pulls today's order book and trade book. Run it
-     on a schedule (every minute in market hours, and once after 3:30 PM).
+   - The **order tracker** (`app/services/order_tracker.py`) copies today's order book
+     and trade book every `ORDER_SYNC_SECONDS` (30) from 08:55 to 16:00 IST on weekdays,
+     every 10 minutes otherwise, and right after this service sends an order. It needs
+     a Kite login: Kite forgets the order book overnight, so orders of a day without
+     any login are never recorded. `POST /api/v1/ledger/sync` does the same on demand.
    - **Postback** (real time): set the *Postback URL* in the Kite developer
      console to `https://<your-host>/api/v1/postback`. Kite cannot send the
      `X-API-Key` header, so that route checks Kite's checksum
@@ -616,6 +619,7 @@ covers a short); a sell closes the oldest open lots first.
 |---|---|---|
 | POST | `/ledger/sync` | Pull orders and fills from Kite; fetch charges; recalculate P&L. |
 | GET | `/ledger/orders?trade_date=&symbol=&status=&source=&limit=&offset=` | Stored orders, newest first, with charges and P&L. |
+| GET | `/ledger/book?from_date=&to_date=&symbol=&status=` | The Orders screen: every order in the range with realised or live P&L, totals and the tracker's status. |
 | GET | `/ledger/orders/{id}` | One order: request, Kite record, status history, fills, charges, P&L. |
 | GET | `/ledger/pnl?from_date=&to_date=&symbol=` | Every closing order in the range with gross, charges and net P&L, plus totals, winners/losers and all charges paid. |
 | POST | `/instruments/sync?exchange=NSE` | Refresh the instrument master (daily, after about 8:30 AM IST). |
