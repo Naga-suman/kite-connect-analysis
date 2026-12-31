@@ -26,8 +26,10 @@ from app.marketdata.ranges import DateRange
 NOTIFY_CHANNEL = "candles_1m"
 # NOTIFY payloads must stay under 8000 bytes; tokens are at most ~10 digits.
 _NOTIFY_TOKENS_PER_MESSAGE = 500
-# 9 columns x 3000 rows stays under PostgreSQL's 32,767 bind-parameter limit.
-BATCH_SIZE = 3000
+# Rows sent per statement execution. Each batch is an executemany: the statement is
+# compiled once, so saving a big download doesn't stall the event loop, and a day that
+# Kite lists twice is an ordinary second update (the last one wins), not an error.
+BATCH_SIZE = 1000
 
 SOURCE_KITE = "kite"
 SOURCE_LIVE = "live"
@@ -101,28 +103,29 @@ class CandleStore:
 
     async def upsert_minute(self, rows: Sequence[dict[str, Any]]) -> int:
         """Upsert ``candles_1m`` rows. ``live`` rows never replace ``kite`` rows."""
-        insert = self._insert()
-        for start in range(0, len(rows), BATCH_SIZE):
-            stmt = insert(Candle1m).values(list(rows[start : start + BATCH_SIZE]))
-            stmt = stmt.on_conflict_do_update(
-                index_elements=[Candle1m.instrument_token, Candle1m.ts],
-                set_={c: stmt.excluded[c] for c in (*_PRICE_COLUMNS, "source")},
-                where=(stmt.excluded.source == SOURCE_KITE) | (Candle1m.source == SOURCE_LIVE),
-            )
-            await self.session.execute(stmt)
+        stmt = self._insert()(Candle1m)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[Candle1m.instrument_token, Candle1m.ts],
+            set_={c: stmt.excluded[c] for c in (*_PRICE_COLUMNS, "source")},
+            where=(stmt.excluded.source == SOURCE_KITE) | (Candle1m.source == SOURCE_LIVE),
+        )
+        await self._execute_many(stmt, rows)
         return len(rows)
 
     async def upsert_daily(self, rows: Sequence[dict[str, Any]]) -> int:
         """Upsert ``candles_1d`` rows."""
-        insert = self._insert()
-        for start in range(0, len(rows), BATCH_SIZE):
-            stmt = insert(Candle1d).values(list(rows[start : start + BATCH_SIZE]))
-            stmt = stmt.on_conflict_do_update(
-                index_elements=[Candle1d.instrument_token, Candle1d.trade_date],
-                set_={c: stmt.excluded[c] for c in _PRICE_COLUMNS},
-            )
-            await self.session.execute(stmt)
+        stmt = self._insert()(Candle1d)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[Candle1d.instrument_token, Candle1d.trade_date],
+            set_={c: stmt.excluded[c] for c in _PRICE_COLUMNS},
+        )
+        await self._execute_many(stmt, rows)
         return len(rows)
+
+    async def _execute_many(self, stmt, rows: Sequence[dict[str, Any]]) -> None:
+        connection = await self.session.connection()
+        for start in range(0, len(rows), BATCH_SIZE):
+            await connection.execute(stmt, list(rows[start : start + BATCH_SIZE]))
 
     async def notify_minute(self, minute: datetime, tokens: Sequence[int]) -> None:
         """Announce closed live candles on ``NOTIFY candles_1m`` (PostgreSQL only).

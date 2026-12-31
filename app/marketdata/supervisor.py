@@ -83,7 +83,7 @@ class MarketDataSupervisor:
         self.settings = settings
         self._sessionmaker = sessionmaker
         self._interval = interval
-        self.worker = BackfillWorker(sessionmaker)
+        self.worker = BackfillWorker(sessionmaker, workers=settings.backfill_workers)
         self.feed = LiveFeed(
             sessionmaker,
             settings.kite_api_key,

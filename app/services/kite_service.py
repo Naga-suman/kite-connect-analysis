@@ -323,14 +323,17 @@ class KiteService:
         *,
         continuous: bool = False,
         oi: bool = False,
+        background: bool = False,
     ) -> list[dict[str, Any]]:
         """Fetch raw historical candles (Kite's dicts), honouring the rate limit.
+
+        ``background`` requests wait while any other historical request is waiting.
 
         Each row has ``date`` (timezone-aware, IST), ``open``, ``high``,
         ``low``, ``close``, ``volume`` and, with ``oi=True``, ``oi``.
         """
         self._require_auth()
-        await self._historical_limiter.acquire()
+        await self._historical_limiter.acquire(background=background)
         try:
             return await asyncio.to_thread(
                 self._kite.historical_data,
@@ -356,6 +359,9 @@ class KiteService:
     ) -> list[Candle]:
         """Fetch historical OHLCV candles as :class:`Candle` objects, oldest first.
 
+        Only screens and the 500-stock market scan use this, so it yields to the
+        downloads that live trading decisions wait for.
+
         Args:
             instrument_token: Numeric instrument token.
             from_date: Start of the range (inclusive).
@@ -365,7 +371,13 @@ class KiteService:
             oi: Whether to include open interest.
         """
         raw = await self.get_historical_rows(
-            instrument_token, from_date, to_date, interval, continuous=continuous, oi=oi
+            instrument_token,
+            from_date,
+            to_date,
+            interval,
+            continuous=continuous,
+            oi=oi,
+            background=True,
         )
         return [
             Candle(

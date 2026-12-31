@@ -42,14 +42,38 @@ class AsyncRateLimiter:
         self._name = name
         self._timestamps: collections.deque[float] = collections.deque()
         self._lock = asyncio.Lock()
+        self._urgent = 0  # normal callers waiting; background callers let them go first
 
     @property
     def max_calls(self) -> int:
         """Maximum permitted calls per window."""
         return self._max_calls
 
-    async def acquire(self) -> None:
-        """Acquire a slot, waiting if the rate limit is currently saturated."""
+    async def acquire(self, *, background: bool = False) -> None:
+        """Acquire a slot, waiting if the rate limit is currently saturated.
+
+        ``background`` callers only take slots that no normal caller is waiting for.
+        """
+        if background:
+            await self._acquire_background()
+            return
+        self._urgent += 1
+        try:
+            await self._acquire_next()
+        finally:
+            self._urgent -= 1
+
+    async def _acquire_background(self) -> None:
+        while True:
+            if not self._urgent and not self._lock.locked():
+                now = time.monotonic()
+                self._evict(now)
+                if len(self._timestamps) < self._max_calls:
+                    self._timestamps.append(now)
+                    return
+            await asyncio.sleep(self._period / 20)
+
+    async def _acquire_next(self) -> None:
         async with self._lock:
             while True:
                 now = time.monotonic()

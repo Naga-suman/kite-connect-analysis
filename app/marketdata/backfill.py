@@ -2,7 +2,7 @@
 
 A *job* asks for one instrument, interval (``minute`` or ``day``) and date
 range. :class:`BackfillQueue` stores jobs in ``backfill_jobs``;
-:class:`BackfillWorker` runs them one at a time in the background, highest
+:class:`BackfillWorker` runs a few at a time in the background, highest
 ``priority`` first, so on-demand requests overtake bulk watchlist backfills.
 
 Kite allows about 3 historical requests per second for the whole API key;
@@ -38,6 +38,8 @@ PRIORITY_RECONCILE = 5
 PRIORITY_ON_DEMAND = 10
 
 CHUNK_ATTEMPTS = 3
+#: A finished download answers the same request again for this long.
+REUSE_DONE = timedelta(seconds=60)
 
 
 class BackfillQueue:
@@ -58,7 +60,11 @@ class BackfillQueue:
         requested_by: str = "api",
         force: bool = False,
     ) -> BackfillJob:
-        """Queue a download, or return an active job that already covers it.
+        """Queue a download, or return a job that already covers it.
+
+        That is an active job, or one that finished less than ``REUSE_DONE`` ago. A
+        job still waiting for the same instrument is widened to cover this request
+        too when the ranges touch, so several callers share one download.
 
         A matching job that is still waiting is promoted to ``priority`` if
         that is higher, so an on-demand request is never stuck behind bulk work.
@@ -80,7 +86,8 @@ class BackfillQueue:
         conditions = [
             BackfillJob.instrument_token == instrument_token,
             BackfillJob.interval == interval,
-            BackfillJob.status.in_(ACTIVE_STATUSES),
+            BackfillJob.status.in_(ACTIVE_STATUSES)
+            | ((BackfillJob.status == DONE) & (BackfillJob.finished_at >= now_ist() - REUSE_DONE)),
             BackfillJob.from_date <= from_date,
             BackfillJob.to_date >= to_date,
         ]
@@ -94,6 +101,27 @@ class BackfillQueue:
                 existing.priority = priority
             await self.session.commit()  # also releases the lock
             return existing
+
+        waiting = await self.session.scalar(
+            select(BackfillJob)
+            .where(
+                BackfillJob.instrument_token == instrument_token,
+                BackfillJob.interval == interval,
+                BackfillJob.status == PENDING,
+                BackfillJob.force.is_(force),
+                BackfillJob.from_date <= to_date + timedelta(days=1),
+                BackfillJob.to_date >= from_date - timedelta(days=1),
+            )
+            .order_by(BackfillJob.id)
+            .limit(1)
+            .with_for_update(skip_locked=True)  # a worker may be claiming it right now
+        )
+        if waiting is not None:
+            waiting.from_date = min(waiting.from_date, from_date)
+            waiting.to_date = max(waiting.to_date, to_date)
+            waiting.priority = max(waiting.priority, priority)
+            await self.session.commit()
+            return waiting
 
         job = BackfillJob(
             instrument_token=instrument_token,
@@ -146,7 +174,7 @@ async def kite_fetcher() -> Fetcher:
 
 
 class BackfillWorker:
-    """Runs queued jobs in the background, one chunk (one Kite request) at a time."""
+    """Runs up to ``workers`` queued jobs at a time, never two for the same candles."""
 
     def __init__(
         self,
@@ -156,6 +184,7 @@ class BackfillWorker:
         idle_seconds: float = 30.0,
         logged_out_seconds: float = 30.0,
         retry_seconds: float = 2.0,
+        workers: int = 1,
     ) -> None:
         self._sessionmaker = sessionmaker
         self._fetcher_provider = fetcher_provider
@@ -163,9 +192,16 @@ class BackfillWorker:
         self._logged_out = logged_out_seconds
         self._retry = retry_seconds
         self._wake = asyncio.Event()
+        self._workers = workers
         self._task: asyncio.Task | None = None
-        self.current_job: int | None = None
+        self._running: dict[int, tuple[int, str]] = {}  # job id -> (instrument, interval)
+        self._claiming = asyncio.Lock()
         self.waiting_for_login = False
+
+    @property
+    def current_job(self) -> int | None:
+        """The oldest job being downloaded now."""
+        return min(self._running, default=None)
 
     # -- lifecycle -------------------------------------------------------
 
@@ -190,7 +226,14 @@ class BackfillWorker:
 
     async def _loop(self) -> None:
         await self._requeue_interrupted()
+        async with asyncio.TaskGroup() as group:
+            for _ in range(self._workers):
+                group.create_task(self._work())
+
+    async def _work(self) -> None:
         while True:
+            # Cleared before looking, so a job queued while looking is not missed.
+            self._wake.clear()
             try:
                 ran = await self.run_once()
             except asyncio.CancelledError:
@@ -200,7 +243,6 @@ class BackfillWorker:
                 ran = False
             if not ran:
                 delay = self._logged_out if self.waiting_for_login else self._idle
-                self._wake.clear()
                 try:
                     await asyncio.wait_for(self._wake.wait(), timeout=delay)
                 except TimeoutError:
@@ -228,18 +270,37 @@ class BackfillWorker:
         job_id = await self._claim_next()
         if job_id is None:
             return False
-        self.current_job = job_id
         try:
             await self._run_job(job_id, fetch)
+        except Exception as exc:  # noqa: BLE001 - callers must not wait for a dead job
+            logger.exception("Backfill #%s crashed", job_id)
+            await self._mark_failed(job_id, f"{type(exc).__name__}: {exc}"[:500])
         finally:
-            self.current_job = None
+            self._running.pop(job_id, None)
         return True
 
-    async def _claim_next(self) -> int | None:
+    async def _mark_failed(self, job_id: int, error: str) -> None:
         async with self._sessionmaker() as session:
+            await session.execute(
+                update(BackfillJob)
+                .where(BackfillJob.id == job_id)
+                .values(status=FAILED, error=error, finished_at=now_ist())
+            )
+            await session.commit()
+
+    async def _claim_next(self) -> int | None:
+        # One claim at a time. Two jobs for the same candles would overwrite each
+        # other's coverage, so the second waits for the first.
+        async with self._claiming, self._sessionmaker() as session:
             stmt = (
                 select(BackfillJob)
                 .where(BackfillJob.status == PENDING)
+                .where(
+                    *(
+                        (BackfillJob.instrument_token != token) | (BackfillJob.interval != interval)
+                        for token, interval in self._running.values()
+                    )
+                )
                 .order_by(BackfillJob.priority.desc(), BackfillJob.id)
                 .limit(1)
             )
@@ -252,6 +313,7 @@ class BackfillWorker:
             job.started_at = job.started_at or now_ist()
             job.error = None
             await session.commit()
+            self._running[job.id] = (job.instrument_token, job.interval)
             return job.id
 
     async def _run_job(self, job_id: int, fetch: Fetcher) -> None:

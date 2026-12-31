@@ -11,16 +11,17 @@ from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.core.exceptions import AuthenticationError, KiteServiceError
+from app.core.rate_limiter import AsyncRateLimiter
 from app.db.models import BackfillJob, Candle1d, Candle1m, Instrument
 from app.db.session import get_sessionmaker
 from app.main import create_app
 from app.marketdata import calendar
 from app.marketdata.backfill import BackfillQueue, BackfillWorker
 from app.marketdata.bars import MinuteBarBuilder
-from app.marketdata.calendar import IST
+from app.marketdata.calendar import IST, now_ist
 from app.marketdata.feed import LiveFeed
 from app.marketdata.ranges import merge_coverage, plan_chunks, split_range
-from app.marketdata.store import CandleStore, minute_rows
+from app.marketdata.store import CandleStore, daily_rows, minute_rows
 from app.marketdata.supervisor import MarketDataSupervisor
 
 API_TOKEN = "test-api-token"
@@ -225,6 +226,129 @@ def test_worker_waits_for_login_and_records_kite_failures():
         assert job.status == "FAILED" and "Too many requests" in job.error
 
     asyncio.run(run())
+
+
+def test_requests_for_one_instrument_share_a_download(monkeypatch):
+    monkeypatch.setattr("app.marketdata.backfill.last_complete_session", lambda: D(2026, 12, 31))
+    fetcher = FakeFetcher()
+
+    async def run():
+        async with get_sessionmaker()() as session:
+            queue = BackfillQueue(session)
+            a = await queue.enqueue(1, "minute", D(2026, 3, 10), D(2026, 3, 12), priority=5)
+            b = await queue.enqueue(1, "minute", D(2026, 3, 5), D(2026, 3, 11), priority=20)
+            assert b.id == a.id
+            assert (b.from_date, b.to_date, b.priority) == (D(2026, 3, 5), D(2026, 3, 12), 20)
+            # not touching, another interval, or a forced re-download: separate jobs
+            others = [
+                await queue.enqueue(1, "minute", D(2026, 1, 1), D(2026, 1, 2), priority=1),
+                await queue.enqueue(1, "day", D(2026, 3, 5), D(2026, 3, 12), priority=1),
+                await queue.enqueue(1, "minute", D(2026, 3, 5), D(2026, 3, 12), force=True),
+            ]
+            assert len({a.id, *(o.id for o in others)}) == 4
+        assert await make_worker(fetcher).run_once()
+        assert fetcher.calls == [(D(2026, 3, 5), D(2026, 3, 12), "minute")]
+
+        async with get_sessionmaker()() as session:
+            queue = BackfillQueue(session)
+            again = await queue.enqueue(1, "minute", D(2026, 3, 6), D(2026, 3, 12))
+            assert (again.id, again.status) == (a.id, "DONE")  # just downloaded
+            (await session.get(BackfillJob, a.id)).finished_at = now_ist() - timedelta(minutes=2)
+            await session.commit()
+            later = await queue.enqueue(1, "minute", D(2026, 3, 6), D(2026, 3, 12))
+            assert later.id != a.id
+
+    asyncio.run(run())
+
+
+def test_a_day_listed_twice_keeps_the_last_candle():
+    row = {"date": D(2026, 1, 5), "open": 1, "high": 2, "low": 1, "close": 1.5, "volume": 5}
+
+    async def run():
+        async with get_sessionmaker()() as session:
+            await CandleStore(session).upsert_daily(daily_rows(1, [row, {**row, "close": 1.8}]))
+            await session.commit()
+            assert (await session.scalars(select(Candle1d.close))).all() == [1.8]
+
+    asyncio.run(run())
+
+
+def test_a_crashed_job_fails_instead_of_running_forever():
+    fetcher = FakeFetcher()
+    fetcher.fail_with = RuntimeError("boom")
+
+    async def run():
+        async with get_sessionmaker()() as session:
+            job = await BackfillQueue(session).enqueue(1, "day", D(2026, 1, 1), D(2026, 1, 3))
+        worker = make_worker(fetcher)
+        assert await worker.run_once()
+        assert worker.current_job is None
+        async with get_sessionmaker()() as session:
+            job = await session.get(BackfillJob, job.id)
+        assert job.status == "FAILED" and "boom" in job.error
+
+    asyncio.run(run())
+
+
+def test_downloads_run_side_by_side():
+    active: list[int] = []
+    most, fetched = 0, []
+
+    async def fetch(token, start, end, interval):
+        nonlocal most
+        assert token not in active
+        active.append(token)
+        fetched.append((token, start.date()))
+        most = max(most, len(active))
+        await asyncio.sleep(0.2)
+        active.remove(token)
+        return []
+
+    async def provider():
+        return fetch
+
+    async def run():
+        async with get_sessionmaker()() as session:
+            for token in range(1, 5):
+                await BackfillQueue(session).enqueue(token, "day", D(2026, 1, 1), D(2026, 1, 3))
+            # far from token 1's first range, so a separate job: must not overlap with it
+            await BackfillQueue(session).enqueue(1, "day", D(2026, 6, 1), D(2026, 6, 3))
+        worker = BackfillWorker(get_sessionmaker(), provider, idle_seconds=0.05, workers=3)
+        worker.start()
+        try:
+            async with asyncio.timeout(10):
+                while True:
+                    async with get_sessionmaker()() as session:
+                        states = (await session.scalars(select(BackfillJob.status))).all()
+                    if set(states) == {"DONE"}:
+                        break
+                    await asyncio.sleep(0.05)
+        finally:
+            await worker.stop()
+        assert 2 <= most <= 3
+        assert len(fetched) == len(set(fetched)) == 5  # each job ran once
+
+    asyncio.run(run())
+
+
+def test_background_requests_let_live_ones_go_first():
+    order: list[str] = []
+
+    async def run():
+        limiter = AsyncRateLimiter(1, period=0.1)
+        await limiter.acquire()
+
+        async def call(name, background):
+            await limiter.acquire(background=background)
+            order.append(name)
+
+        scan = asyncio.create_task(call("scan", True))
+        await asyncio.sleep(0.01)
+        await asyncio.gather(call("live1", False), call("live2", False))
+        await scan
+
+    asyncio.run(run())
+    assert order == ["live1", "live2", "scan"]
 
 
 # --------------------------------------------------------------------------- #

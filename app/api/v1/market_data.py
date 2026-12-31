@@ -189,8 +189,10 @@ async def get_backfill(
     await session.commit()
     loop = asyncio.get_running_loop()
     deadline = loop.time() + wait
+    pause = 0.5  # most jobs finish at once; back off so many waiters don't swamp the service
     while job.status not in TERMINAL_STATUSES and loop.time() < deadline:
-        await asyncio.sleep(min(1.0, max(deadline - loop.time(), 0)))
+        await asyncio.sleep(min(pause, max(deadline - loop.time(), 0)))
+        pause = min(pause * 1.5, 3.0)
         await session.refresh(job)
         await session.commit()
     return job

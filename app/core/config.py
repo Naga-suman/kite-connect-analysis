@@ -109,6 +109,9 @@ class Settings(BaseSettings):
     daily_history_days: int = Field(
         default=2000, ge=1, description="Calendar days of daily candles kept per watchlist entry."
     )
+    backfill_workers: int = Field(
+        default=3, ge=1, le=10, description="Historical downloads that run at the same time."
+    )
     live_candle_grace_seconds: float = Field(
         default=2.0,
         ge=0,
